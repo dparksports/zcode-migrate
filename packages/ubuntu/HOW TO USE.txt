@@ -1,0 +1,32 @@
+ZCode Transfer for Ubuntu
+==========================
+
+Moves your ZCode projects, with their tasks and conversations, to another computer,
+as one file. Passwords and tokens never leave the computer.
+
+On the old computer
+  1. Open ZCode at least once, so it has something to save.
+  2. Run "zcode-transfer" (or double-click "zcode-transfer.sh" in this folder and
+     choose "Run"). Choose "Save a transfer file".
+  3. Your browser saves one file, "ZCode Transfer <date>.zcodetransfer".
+     Move it to the new computer with a USB stick or a shared disk.
+
+On the new computer
+  1. Install ZCode, open it once, and quit it.
+  2. Run "zcode-transfer" in this folder. Choose "Bring over from a file",
+     and drop the transfer file on the page.
+  3. Read what will change, find any folder it asks for, and choose "Bring Over".
+
+To undo an import, start ZCode Transfer on that computer again: the import is listed
+on the "Bring over" screen, with an "Undo" beside it.
+
+To add it to your Activities, so that it starts with one click
+  Open a terminal in this folder and run:  ./install.sh
+  It installs into your home folder only (no password). "./install.sh --remove" takes it out.
+
+Notes
+  - Nothing is installed unless you run install.sh. Whatever it writes goes into ZCode's
+    own data folder and a private folder in your temporary files, which it removes.
+  - It needs ZCode (anywhere on this computer), or Node.js 22.13 or later.
+  - Not yet tried on a real Ubuntu computer: tell us if something goes wrong at
+    https://github.com/dparksports/zcode-migrate/issues

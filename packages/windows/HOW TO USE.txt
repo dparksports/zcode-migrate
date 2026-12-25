@@ -1,0 +1,28 @@
+ZCode Transfer for Windows
+==========================
+
+Moves your ZCode projects, with their tasks and conversations, to another computer,
+as one file. Passwords and tokens never leave the computer.
+
+On the old computer
+  1. Open ZCode at least once, so it has something to save.
+  2. Double-click "ZCode Transfer.cmd". Choose "Save a transfer file".
+  3. Your browser saves one file, "ZCode Transfer <date>.zcodetransfer".
+     Move it to the new computer with a USB stick or a shared disk.
+
+On the new computer
+  1. Install ZCode, open it once, and quit it.
+  2. Put this folder anywhere, and double-click "ZCode Transfer.cmd".
+     Choose "Bring over from a file", and drop the transfer file on the page.
+  3. Read what will change, find any folder it asks for, and choose "Bring Over".
+
+To undo an import, start ZCode Transfer on that computer again: the import is listed
+on the "Bring over" screen, with an "Undo" beside it.
+
+Notes
+  - The black window that opens is the app itself. Leave it open while you use the page;
+    it closes by itself about a minute after you close the tab.
+  - Nothing is installed. Windows may ask whether to run the file the first time.
+  - It needs ZCode (anywhere on this computer), or Node.js 22.13 or later.
+  - Not yet tried on a real Windows computer: tell us if something goes wrong at
+    https://github.com/dparksports/zcode-migrate/issues

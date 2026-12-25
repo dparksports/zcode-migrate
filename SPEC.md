@@ -6,16 +6,18 @@ The first version ships as the standalone CLI prototype in this repository (`zco
 
 A second implementation (approved in design review on 2026-12-25) brings the same rules to people who do not use a command line. The engine is ported to Swift (`app/Sources/ZCodeMigrateCore`), with the scenarios below as its tests and a cross-check against the JavaScript tool, and a native Mac app, **ZCode Transfer**, is built on it. The rules above and below are the app's rules too; what the app adds is described under [The Mac app](#the-mac-app-zcode-transfer).
 
+A third front end (approved on 2026-12-25) brings the same screens to Windows 11 and Ubuntu, where there is no Mac app: the JavaScript engine serves the flow to one page in the person's own browser. It is described under [The page](#the-page-zcode-transfer-on-windows-11-and-ubuntu).
+
 ## Behavior
 
 ### Entry points and data facts
 
-- The data root is `{dataBaseDir}/.zcode` (`~/.zcode` by default; it must be passed explicitly when the data directory was relocated in Settings). Two databases are involved:
+- The data root is `{dataBaseDir}/.zcode` (`~/.zcode` by default; `dataBaseDir` is `ZCODE_DATA_BASE_DIR` when that is set, which the command lines and the page read as ZCode does, and it must be passed explicitly when the data directory was relocated in Settings in any other way). Two databases are involved:
   - `v2/tasks-index.sqlite`: the desktop index. `projects`, `project_roots`, `hosts`, `tasks`, the task-group tables, `automations`, `task_purge`.
   - `cli/db/db.sqlite`: the agent session store. `session`, `message`, `part`, `todo`, `session_entry`, `session_input`.
 - The two are joined by a single id: `tasks.task_id = session.id` (`sess_…`). Subagent sessions (`sess_subagent_…`, whose `parent_id` points at their parent) have no task row; they belong to the parent task's conversation.
 - The installed schema can be ahead of the public source (0.18.4, for example, already has `pinned_revision`, `cli_title` and other columns). Both sides are therefore column-driven; nothing enumerates a whole row.
-- Export may run while ZCode is running: both databases are copied through SQLite's online backup API and opened read-only throughout. Import requires ZCode to be quit (it checks Electron's single-instance lock; a stale lock does not count as running).
+- Export may run while ZCode is running: both databases are copied through SQLite's online backup API and opened read-only throughout. Import requires ZCode to be quit (it checks Electron's single-instance lock; a stale lock does not count as running; on Windows, which keeps no lock file, it asks the system whether `ZCode.exe` is running).
 - When the export finishes it lists every project with its folders and task count, and the number of tasks that belong to no project.
 
 ### Export scope
@@ -57,16 +59,16 @@ zcode-export-<date>/
 
 1. **Verify**: `format` and `formatVersion`; the size and sha256 of every file; file paths must be relative to the export; a `task_id` may only contain `[A-Za-z0-9_-]`.
 2. **Check the target**: both databases must already exist (ZCode must have been started at least once on the new machine). A missing required table or column aborts the import; a missing optional table drops the corresponding rows with a warning. Rows are written by column intersection: columns the target lacks are dropped, columns the export lacks take the target's defaults. An export whose `appVersion` is newer than the target's is refused with a prompt to upgrade first.
-3. **Map paths**. Three sources, merged and applied by longest prefix on path-segment boundaries, once each:
+3. **Map paths**. Three sources, merged and applied by longest prefix on path-segment boundaries, once each. Windows paths are matched as Windows treats them: either slash is a separator and letter case does not matter, and what follows a mapping is written with the slash of the folder it is mapped to, so that the result is the string ZCode writes on the target, whatever system the export came from:
    - explicit `--map OLD=NEW`;
    - implicit: the old data root maps to the new one (this covers tasks in the default workspace, `workspace/default`);
    - automatic: a project root that is still missing afterwards is mapped to the folder of a project that is already open in ZCode on this machine, exists, and has the same git remote — when exactly one does. With several candidates nothing is mapped and a warning is raised.
-   - A project root, task working directory or session directory that still does not exist afterwards is *unresolved*. Unresolved paths block the import by default and are listed one by one in the plan. `--allow-unresolved` lets the import proceed: mapped paths are written as mapped, unmapped ones keep their old value.
+   - A project root, task working directory or session directory that still does not exist afterwards is *unresolved*. Unresolved paths block the import by default and are listed one by one in the plan. `--allow-unresolved` lets the import proceed: mapped paths are written as mapped, unmapped ones keep their old value. The screens can let one missing folder through and still hold the import for another, by naming the paths that were agreed to.
 4. **Back up**: when there is something to write, `--apply` first snapshots both databases to `{dataRoot}/import-backups/<timestamp-id>/`. Each file is self-contained (settled into rollback-journal mode before it is closed, so that no `-wal`/`-shm` is left behind and it opens read-only anywhere), passes `integrity_check`, and is described in a `backup.json` with file hashes and restore steps. With nothing to write, no backup is taken and no transaction is opened.
 5. **Write in one transaction**: connect to the index database, `ATTACH` the session store, `BEGIN IMMEDIATE`, and proceed in the order below; any failure rolls everything back. Every statement is a plain `INSERT`: whether a row is skipped is decided by the plan from its idempotency key, and a constraint violation always fails the import. Rows are never dropped silently.
    - **hosts**: add the `local` row when it is missing.
    - **projects**: match the remapped roots against the new machine's undeleted local projects. A match is reused and gains the roots it lacks. Otherwise a project is created, positioned at the end, keeping its exported `project_id` unless that id is taken. A project whose name is already used by a project with different folders is imported as `<name> (imported)`; the existing project is not touched (`idx_projects_host_name`).
-   - **sessions**: the session tree is written parents first. A session is skipped when the target already has its id, when it is in `session_purge`, or when its parent is. `directory`, `path` and `owner_project_path` follow the mappings; `project_id` is recomputed when a path changed; `workspace_id` stays null for local sessions. `message` and `part` rows are written in source `sequence` order and carry `sequence` explicitly, so that the auto-increment trigger cannot renumber them by insertion order.
+   - **sessions**: the session tree is written parents first. A session is skipped when the target already has its id, when it is in `session_purge`, or when its parent is. `directory`, `path` and `owner_project_path` follow the mappings; `project_id` is recomputed when a path changed; `workspace_id` stays null for local sessions. `message` and `part` rows are written in source `sequence` order and carry `sequence` explicitly, so that the auto-increment trigger cannot renumber them by insertion order. A `session_input` row whose id this computer already has for another session is written under a new id (`session_input.id` below); the plan counts them and says so beforehand.
    - **automations**: skipped when the target already has the `automation_id`; otherwise written paused.
    - **tasks**: rewritten as described below, then written. A task the target already has (`host_id='local'` and the same `task_id`) is skipped, and so is a task whose `task_id` is in `task_purge`, which would otherwise trip `task_purge_insert_guard`.
    - **groups**: decided by primary key. Rows the target already has are left alone; the rest are written. `workspace_key` is rewritten in member, admission and bootstrap rows, and member rows of tasks that were not imported are dropped.
@@ -86,6 +88,7 @@ zcode-export-<date>/
 | `meta_json` | `workspacePath` and `changeSummary.files[].path` follow the mappings; `status='running'` is removed; `pendingInteraction` is removed. A value that does not parse is kept as it was and reported. |
 | `pinned_revision`, `archived_revision` | Not written. The target's own trigger `task_organization_revisions_insert` mints a new value on every insert; an imported value would not be used. |
 | `session.project_id` | Recomputed as `projectIdFromDirectory(owner_project_path ?? directory)` when a path changed. |
+| `session_input.id` | Kept, unless this computer already has it for another session; then `<old id>:<session id>`, and `<old id>:<session id>:<n>` from 2 on while that is taken too. ZCode names the notice of a finished background task from a counter that starts again at 1 with every launch (`runtime_command_6`), so every computer has such ids, each for one of its own sessions; left as it is, the import would fail on the first one they share. Nothing an import writes refers to an input's id (`session_target.active_input_id` belongs to a table that is not carried), so a new id breaks nothing. Every other transcript id is random or built from the session's own id, and is kept. |
 | Snapshot directory name | The first 12 hex digits of `sha256(workspaceKey)`, recomputed from the new paths. |
 | Every other column | Carried as-is, including columns that do not exist in the public source (such as 0.18.4's `cli_title`, `cli_created_at`, `cli_last_outcome`). The report lists the columns carried as-is and those dropped because the target lacks them. |
 
@@ -128,7 +131,7 @@ One window, for someone moving Macs who would rather not open a terminal. It fol
 
 - It is read without extracting anything to disk: each entry is unpacked into memory, and only entries the manifest lists are looked at. Anything else in the archive is ignored and reported.
 - The manifest's size and sha256 checks apply unchanged. An archive that names a path outside itself, or that is not a zip archive, is refused.
-- The Swift command line opens the file as it is. The JavaScript tool reads it after it has been unpacked.
+- Both command lines open the file as it is, and write one when `--out` ends in `.zcodetransfer`: the export is made beside the file, packed into it, and the copy beside it removed. A file that exists is not overwritten without `--force`. Folder entries that another zip tool listed on their own are skipped.
 
 ### Saving, on the old Mac
 
@@ -174,19 +177,42 @@ The app reads ZCode's databases while ZCode is open, to save, and after ZCode ha
 - Heavy work runs away from the main thread; the window stays responsive and says what is going on.
 - The app is signed ad hoc when built from source. A Developer ID signature and notarization need Xcode's `notarytool` and an Apple Developer account.
 
+## The page: ZCode Transfer on Windows 11 and Ubuntu
+
+The Mac app's screens, in its design, as one page in the person's own browser, for the systems that have no app of their own. It follows the same human interface guidelines, as far as a page can: the system's own type, its own accent colour where the browser knows it, light or dark as the system is; one question per screen; the way forward on the right and the way back on the left; a message while work is going on; nothing destructive without a confirmation that says what is lost. Its icons are drawn for it, since the system's symbol set is licensed to apps only.
+
+- **Nothing is installed and nothing leaves the computer.** A small program on the computer serves the page and runs the engine; the page asks it for every step and decides nothing itself.
+- **The page is the computer's alone.** It is served on `127.0.0.1` only. The app opens one tab with a token in the part of the address a browser never sends to a server; the page takes it out of the address at once, keeps it for its tab only, and presents it with every request. A request without it, from another origin, or under another host name, is refused. The page may run no script and load nothing from anywhere but the app.
+- **Saving hands the browser a download.** The file is made in a private folder in the temp directory, offered once to the browser, which saves it as a download, and removed the moment the person leaves the screen. It is offered again on request while the screen is shown.
+- **A file is opened by dropping it on the page or choosing it with the browser's own file chooser.** The page hands the browser's copy to the app, which keeps it in its private folder under the file's own name, and removes it when the person goes back for another file or leaves. A file that is not a transfer file is refused in words that name it as the person knows it.
+- **The page cannot close ZCode.** Where the Mac app closes ZCode for the import and opens it again, the page says that ZCode is open, waits, and checks before writing; after an import it offers to open ZCode.
+- **Where the system has no folder chooser, a path can be typed in**, with `~` for the home folder; one that is not a folder is refused in words. Where there is one, it is the system's own: the dialog of Windows 11, of GNOME's or KDE's.
+- **Undo is offered as in the Mac app**, with a confirmation that says that anything done in ZCode since the import is lost as well, and that ZCode has to be closed first.
+- **The run ends with the tab.** When the page is unloaded it says goodbye; the app ends once the page has not come back within a minute (a reload comes straight back), or after an hour without a request, and removes its private folder. Folders left by a run that could not end cleanly are removed by the next run, a day later.
+- **The launchers** are a batch file for Windows and a shell script for Ubuntu, with an installer that adds the Ubuntu one to the Activities. Each finds something with Node.js inside to run the engine: a Node.js of the person's own that can read ZCode's databases, or ZCode itself, run as Node.
+
 ## Architecture
 
-The prototype: this repository, no dependencies, Node 24's built-in `node:sqlite`. When no `node` is on the PATH it uses the Node runtime bundled with the ZCode desktop app.
+The prototype: this repository, no dependencies, Node 22.13's or later built-in `node:sqlite`. When no `node` is on the PATH it uses the Node runtime bundled with the ZCode desktop app.
 
 | Module | Responsibility |
 | --- | --- |
-| `bin/zcode-migrate.mjs` | Argument parsing; plan and result output |
+| `bin/zcode-migrate.mjs` | Argument parsing; plan and result output; the `app` command that starts the page |
 | `lib/sqlite.mjs` | Read-only open (`readOnly` plus `query_only`), online-backup snapshots, table and column introspection, plain `INSERT` |
-| `lib/paths.mjs` | Re-implementations of ZCode's path-derived ids, and the longest-prefix path mapper |
+| `lib/paths.mjs` | Re-implementations of ZCode's path-derived ids, and the longest-prefix path mapper, Windows paths included |
 | `lib/tables.mjs` | The table and column vocabulary both directions share, row order, parents-first sessions, version comparison |
 | `lib/archive.mjs` | Reading and writing the export, with its sha256 manifest |
+| `lib/transfer-file.mjs` | The export as one zip file: written in place, read without unpacking |
+| `lib/backups.mjs` | Listing an import's backups, and putting one back |
+| `lib/project-locator.mjs` | The search for an old computer's project folders on the new one |
+| `lib/warnings.mjs` | The engine's reports in plain words, for the screens |
 | `lib/export.mjs`, `lib/import.mjs` | Selection and normalization; planning and transactional writing |
-| `test/e2e.mjs` | End-to-end scenarios (see Tests) |
+| `lib/app/flow.mjs` | The flow behind the screens: the counterpart of the Mac app's `TransferModel` |
+| `lib/app/desktop.mjs` | What the flow needs from the computer, for Windows, macOS and the Linux desktops: whether ZCode is running, opening it, the folder chooser, opening the browser, showing a folder |
+| `lib/app/server.mjs` | The local server that gives the page to one tab, and answers its requests one at a time |
+| `web/` | The page, with no build step |
+| `packages/` | The launchers for Windows and Ubuntu, and the script that builds the two downloads |
+| `test/e2e.mjs`, `test/app-scenarios.mjs` | End-to-end scenarios (see Tests) |
 | `ci.sh` | The CI pipeline, run locally before a release |
 
 The second implementation is the Swift package under `app/`, built with the Command Line Tools (Swift 5.10 tools, macOS 13, Apple's system SQLite; no third-party package). The JavaScript tool remains the reference: the Swift engine must do what it does, which `app/Scripts/cross-check.sh` checks.
@@ -211,7 +237,7 @@ Where it would integrate into ZCode (follow-up, not implemented):
 
 ## Tests
 
-The prototype is verified by `test/e2e.mjs` in a temporary directory. It builds two synthetic machines from the schema of ZCode 0.18.4 (`test/fixtures/schema/`: table, index and trigger definitions only, no data). After the old machine has been exported, its folders are removed, to stand in for "another computer". No real data directory is read. The ids below are the scenario ids; a `b` suffix marks a further scenario under the same item.
+The prototype is verified by `test/e2e.mjs` in a temporary directory. It builds two synthetic machines from the schema of ZCode 0.18.4 (`test/fixtures/schema/`: table, index and trigger definitions only, no data). After the old machine has been exported, its folders are removed, to stand in for "another computer". No real data directory is read. The ids below are the scenario ids; a `b` or `c` suffix marks a further scenario under the same item.
 
 Export:
 
@@ -229,8 +255,10 @@ Import:
 
 - IMP01: without `--apply` only a plan is printed; the target databases are unchanged and no backup directory is created.
 - IMP02: `--map`, the implicit data-root mapping and git-remote matching all reach the plan; mappings apply by longest prefix on segment boundaries, and `/a/b` does not rewrite `/a/bc`.
+- IMP02c: Windows paths match as Windows treats them, with either slash and in any letter case; what follows takes the slash of the target; a Windows path and a POSIX one are never taken for each other.
 - IMP03: `workspace_key`, `session.project_id` and the snapshot directory hash follow the new paths.
 - IMP04: a path that does not exist after mapping blocks the import by default; `--allow-unresolved` lets it proceed, and the target of an explicit mapping is written as mapped even when it does not exist.
+- IMP04b: the screens can let one missing folder through, and still hold the import for another; the task keeps the path chosen for it.
 - IMP05: a project with the same folders is reused and gains the roots it lacks; a new project is positioned at the end.
 - IMP06: a project whose name is taken by a project with different folders is imported as `<name> (imported)`; the existing project is unchanged.
 - IMP07: the first import brings exactly the expected rows; importing the same export a second time writes nothing, takes no backup, and leaves the databases unchanged.
@@ -243,10 +271,15 @@ Import:
 - IMP14: a failure after the tasks are written rolls back both databases, and the next import succeeds; a foreign-key violation inside the transaction rolls everything back as well.
 - IMP15: an export whose `appVersion` is newer than the target's is refused.
 - IMP16: `--apply` leaves self-contained snapshots of both databases in `import-backups/<id>/` with a `backup.json`; the snapshots hold the pre-import state.
+- IMP16b: an import is put back from its backup, which then records that it was, so that it is not offered twice; a backup whose file does not match its record is refused, and nothing changes.
 - IMP17: the import is refused while ZCode is running; a stale lock pointing at a process that has exited does not count as running.
+- IMP17b: a probe says ZCode is running as well as a lock file does; Windows has a probe, the others a lock.
 - IMP18: columns the prototype does not know are carried as-is and listed in the report; `pinned_revision` is minted again by the target's trigger.
 - IMP19: a `--metadata-only` export imports task rows only, with no sessions.
 - IMP20: groups follow their tasks; member rows and node-order rows of tasks that were not imported are dropped.
+- IMP21: one transfer file carries the export and imports exactly as the folder does; a file that exists is not overwritten without `--force`; a file that is not a transfer file, or whose contents were changed, is refused in words.
+- IMP21b: a transfer file packed by another zip tool is read too, folder entries and all.
+- IMP22: an input whose id this computer already has for a conversation of its own comes in under a new id; the other conversation's row is as it was, the plan counts and says it beforehand, and importing the same file again names nothing again.
 
 Command line:
 
@@ -256,6 +289,18 @@ Command line:
 - CLI04: the plan shows every project and where its folder goes.
 - CLI05: `import --apply` reports what it imported; a repeat reports that there is nothing to write.
 - CLI06: a blocked plan, a damaged export and an unknown command exit 1.
+- CLI07: the command line writes one transfer file, and reads it back.
+
+The page, and what it needs:
+
+- APP01: every report of the engine is said in plain words, or left to the screens.
+- APP02: missing project folders are found by git remote, then by a name only one folder has; anything unclear is left alone.
+- APP03: the data root is where ZCode itself keeps it: `~/.zcode`, or under `ZCODE_DATA_BASE_DIR`; the transfer file is named by the day it was saved.
+- APP10: the page is served on this computer only, to the tab that holds the token; a reload that comes back keeps the app running; everything the page asks for is something the app answers.
+- APP11: saving shows what there is, then hands the browser one file that holds all of it; nothing is left behind, not even that file once the person leaves.
+- APP12: bringing over shows what will happen, finds the folders, lets a folder be left without and taken back, insists ZCode is quit, takes no backup when there is nothing new, and can be undone; a typed folder that is not there is refused.
+- APP13: a file that is not a transfer file is refused in plain words, by its own name, and nothing changes.
+- APP14: a file whose queued message has the id of one already here is brought over anyway, and the review says so in plain words first.
 
 ### The Swift engine and the app
 
@@ -266,6 +311,8 @@ Command line:
 - Finding folders: folders are matched by git remote, then by a unique name; ambiguity is left alone; one local folder is never used for two; the search has bounds.
 - A database ZCode has quit: a WAL database with no side files beside it is read, and nothing is created beside it; a read-only connection still refuses to write; a file that is not a database is reported as that, not as missing.
 
-The app's flows run end to end against a sandbox, with a stand-in for the desktop: saving writes one file that opens again as a whole export; without automations, the file has none; a Mac where ZCode never ran is told so; opening a file shows what will happen and where each folder is; looking in the right folder finds the projects by git remote, by name, and the rest by hand; bringing everything over closes ZCode, writes, opens ZCode again and can be undone, after which nothing is left to undo; folders nobody can find can be left out, and the tasks keep their old paths; a file with nothing new takes no backup and leaves ZCode open; a file that is not a transfer file is refused in plain words; if ZCode will not quit, nothing is written; every report of the engine is said in plain words or left to the screens.
+The app's flows run end to end against a sandbox, with a stand-in for the desktop: saving writes one file that opens again as a whole export; without automations, the file has none; a Mac where ZCode never ran is told so; opening a file shows what will happen and where each folder is; looking in the right folder finds the projects by git remote, by name, and the rest by hand; bringing everything over closes ZCode, writes, opens ZCode again and can be undone, after which nothing is left to undo; folders nobody can find can be left out, and the tasks keep their old paths; a file with nothing new takes no backup and leaves ZCode open; a file that is not a transfer file is refused in plain words; a file whose queued message has the id of one already here is brought over anyway, and the review says so first; if ZCode will not quit, nothing is written; every report of the engine is said in plain words or left to the screens.
 
-`app/Scripts/cross-check.sh` seeds one pair of Macs with the JavaScript suite, exports the old Mac with both tools, and imports each tool's export with each tool. Every exported file must be byte-identical, and so must the printed report; every resulting database must be the same row for row, and so must the printed report and the files written into the backup folder. Time stamps taken while the tools run, the folders they write into, and the revision ids ZCode's own trigger mints are masked first.
+The page's own scenarios (APP10–APP14) run the flow as the browser asks for it over HTTP, against a stand-in for the computer; nothing in any suite opens a browser or touches a real data root. The page was looked at in a browser on one Mac, in light and dark, and has not been run on Windows 11 or on Ubuntu.
+
+`app/Scripts/cross-check.sh` seeds one pair of Macs with the JavaScript suite, exports the old Mac with both tools, as a folder and as one transfer file, and imports each tool's export with each tool, the other's transfer file included. Every exported file must be byte-identical, and so must the printed report; every resulting database must be the same row for row, and so must the printed report and the files written into the backup folder. Time stamps taken while the tools run, the folders they write into, and the revision ids ZCode's own trigger mints are masked first.

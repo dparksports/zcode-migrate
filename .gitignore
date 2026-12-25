@@ -11,3 +11,6 @@ app/preview/
 
 node_modules/
 .DS_Store
+
+# The downloads built for Windows and Ubuntu.
+dist/

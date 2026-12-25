@@ -131,6 +131,11 @@ public final class ZipSource: ArchiveSource {
             }
             // Refuse anything that tries to leave the archive before it is ever used.
             if entryName.contains("\0") { throw UserError("\(name) is not safe to read.") }
+            // Folders other zip tools list on their own hold nothing.
+            if entryName.hasSuffix("/") {
+                offset += 46 + nameLength + extraLength + commentLength
+                continue
+            }
             entries[entryName] = Entry(method: method, compressedRange: (data.startIndex + start)..<(data.startIndex + start + compressedSize), uncompressedSize: uncompressedSize)
             offset += 46 + nameLength + extraLength + commentLength
         }

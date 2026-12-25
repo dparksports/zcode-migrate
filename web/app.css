@@ -1,0 +1,1055 @@
+/*
+ * ZCode Transfer's page, in the design of the Mac app: the system's own type, the system's
+ * own accent colour, one column 640 wide with the way back on the left and the way forward
+ * on the right, and light or dark as the system is. Windows and Ubuntu get the radius and
+ * the height their own controls have. Nothing is styled from the page's code: the page is
+ * allowed no style but this file.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --column: 640px;
+  --pad: 24px;
+  --radius: 6px;
+  --radius-card: 8px;
+  --button-height: 30px;
+
+  /* The person's own accent colour, where the browser knows it. */
+  --accent-fallback: #0a7aff;
+  --accent: var(--accent-fallback);
+  --accent: AccentColor;
+  --accent-soft: rgba(10, 122, 255, 0.05);
+  --accent-soft: color-mix(in srgb, var(--accent) 5%, transparent);
+  --accent-line: rgba(10, 122, 255, 0.5);
+  --accent-line: color-mix(in srgb, var(--accent) 55%, transparent);
+  --accent-strong: rgba(10, 122, 255, 0.14);
+  --accent-strong: color-mix(in srgb, var(--accent) 15%, transparent);
+
+  --window: #f4f4f4;
+  --text: #1f1f1f;
+  --secondary: #6e6e6e;
+  --fill: rgba(0, 0, 0, 0.05);
+  --fill-strong: rgba(0, 0, 0, 0.08);
+  --hairline: rgba(0, 0, 0, 0.12);
+  --control: #ffffff;
+  --control-hover: #f4f4f4;
+  --control-active: #e8e8e8;
+  --control-border: rgba(0, 0, 0, 0.16);
+  --field: #ffffff;
+  --bar: rgba(255, 255, 255, 0.75);
+
+  --orange: #b25000;
+  --orange-soft: rgba(255, 149, 10, 0.1);
+  --orange-line: rgba(255, 149, 10, 0.5);
+  --green: #248a3d;
+  --red: #d70015;
+
+  --focus: rgba(10, 122, 255, 0.55);
+  --overlay: rgba(244, 244, 244, 0.6);
+  --dialog-backdrop: rgba(0, 0, 0, 0.25);
+  --shadow: 0 18px 44px rgba(0, 0, 0, 0.22);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --window: #1e1e1e;
+    --text: #f2f2f2;
+    --secondary: #a4a4a4;
+    --fill: rgba(255, 255, 255, 0.06);
+    --fill-strong: rgba(255, 255, 255, 0.1);
+    --hairline: rgba(255, 255, 255, 0.14);
+    --control: #39393c;
+    --control-hover: #444447;
+    --control-active: #2c2c2e;
+    --control-border: rgba(255, 255, 255, 0.08);
+    --field: #1b1b1b;
+    --bar: rgba(44, 44, 44, 0.75);
+
+    --orange: #ff9f0a;
+    --orange-soft: rgba(255, 159, 10, 0.14);
+    --orange-line: rgba(255, 159, 10, 0.5);
+    --green: #30d158;
+    --red: #ff453a;
+
+    --focus: rgba(255, 255, 255, 0.55);
+    --overlay: rgba(30, 30, 30, 0.6);
+    --dialog-backdrop: rgba(0, 0, 0, 0.5);
+    --shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  }
+}
+
+/* What each system does differently: its window colour, its accent, its controls. */
+html[data-platform="win32"] {
+  --accent-fallback: #0067c0;
+  --window: #f3f3f3;
+  --radius: 4px;
+  --button-height: 32px;
+  --bar: rgba(243, 243, 243, 0.85);
+}
+
+html[data-platform="linux"] {
+  --accent-fallback: #e95420;
+  --window: #fafafa;
+  --button-height: 32px;
+  --bar: rgba(250, 250, 250, 0.85);
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-platform="win32"] {
+    --window: #202020;
+    --bar: rgba(32, 32, 32, 0.85);
+  }
+
+  html[data-platform="linux"] {
+    --window: #303030;
+    --bar: rgba(48, 48, 48, 0.85);
+  }
+}
+
+/* ---- The window ------------------------------------------------------------------------------*/
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  height: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--window);
+  color: var(--text);
+  font: 400 14px/1.45 var(--font);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+.window {
+  min-height: 100dvh;
+}
+
+.sheet {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* What a screen shows, between the problem banner and the buttons. */
+.content {
+  flex: 1;
+  width: 100%;
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 22px var(--pad);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 20px;
+}
+
+/* A result: short, and better looking in the middle. */
+.content.centred {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding: 24px;
+}
+
+.bar {
+  position: sticky;
+  bottom: 0;
+  border-top: 1px solid var(--hairline);
+  background: var(--bar);
+}
+
+.bar-inner {
+  max-width: var(--column);
+  margin: 0 auto;
+  padding: 14px var(--pad);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* ---- Type ------------------------------------------------------------------------------------*/
+
+.title {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.title:focus {
+  outline: none;
+}
+
+.subtitle {
+  margin-top: 4px;
+  color: var(--secondary);
+}
+
+.header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* A few things that belong together, closer than the rest. */
+.group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+/* Read by a screen reader, never shown. */
+.vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.headline {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.callout {
+  font-size: 14px;
+}
+
+.caption {
+  font-size: 12px;
+}
+
+.footnote {
+  font-size: 12px;
+}
+
+.secondary {
+  color: var(--secondary);
+}
+
+.orange {
+  color: var(--orange);
+}
+
+.green {
+  color: var(--green);
+}
+
+.red {
+  color: var(--red);
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.selectable {
+  user-select: text;
+}
+
+/* ---- Controls --------------------------------------------------------------------------------*/
+
+.button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--button-height);
+  padding: 0 14px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.button:hover {
+  background: var(--control-hover);
+}
+
+.button:active {
+  background: var(--control-active);
+}
+
+.button.primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: #fff;
+}
+
+.button.primary:hover {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+.button.primary:active {
+  background: var(--accent);
+  filter: brightness(0.9);
+}
+
+.button.danger {
+  color: var(--red);
+}
+
+.button.small {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* An icon alone, with no edge of its own. */
+.button.quiet {
+  height: 22px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--secondary);
+}
+
+.button.quiet:hover {
+  background: var(--fill-strong);
+}
+
+/* A button that cannot be used yet looks like nothing to press, the way a disabled one does. */
+.button:disabled,
+.button[aria-disabled="true"] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.button.primary:disabled,
+.button.primary[aria-disabled="true"] {
+  background: var(--control);
+  color: var(--secondary);
+  opacity: 1;
+  filter: none;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.field {
+  width: 100%;
+  min-width: 0;
+  height: var(--button-height);
+  padding: 0 9px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+}
+
+.field::placeholder {
+  color: var(--secondary);
+  opacity: 1;
+}
+
+.field:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: -1px;
+}
+
+/* A switch, as each system draws one. */
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+}
+
+.toggle input {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--fill-strong);
+  transition: background 0.15s ease-out;
+}
+
+.toggle input::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: left 0.15s ease-out;
+}
+
+.toggle input:checked {
+  background: var(--accent);
+}
+
+.toggle input:checked::after {
+  left: 14px;
+}
+
+/* ---- Groups ----------------------------------------------------------------------------------*/
+
+.card {
+  padding: 0 14px;
+  border-radius: var(--radius-card);
+  background: var(--fill);
+}
+
+.hairline {
+  height: 1px;
+  margin-left: 16px;
+  background: var(--hairline);
+}
+
+.tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--fill-strong);
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* A sentence with an icon: a note worth reading before going on. */
+.note {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  text-align: left;
+}
+
+.note .icon {
+  align-self: center;
+}
+
+.warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.warning {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--secondary);
+}
+
+.warning .icon {
+  align-self: center;
+}
+
+.path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: ltr;
+  font-size: 12px;
+  color: var(--secondary);
+  user-select: text;
+}
+
+.path.prominent {
+  color: var(--text);
+}
+
+/* ---- Icons -----------------------------------------------------------------------------------*/
+
+.icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+}
+
+/* The mark drawn over a filled icon. */
+.icon .mark {
+  stroke: #fff;
+  stroke-width: 1.7;
+}
+
+/* An icon with a tone takes the tone's colour, and the tone's text class is not for it. */
+.icon.orange {
+  color: var(--orange);
+}
+
+.icon.green {
+  color: var(--green);
+}
+
+.icon.secondary {
+  color: var(--secondary);
+}
+
+.text-accent {
+  color: var(--accent);
+}
+
+.emblem {
+  display: block;
+  width: 76px;
+  height: 76px;
+  border-radius: 17px;
+  background: linear-gradient(135deg, #4d5cf5, #9e57f0);
+}
+
+.result-icon {
+  flex: none;
+  width: 54px;
+  height: 54px;
+  color: var(--green);
+}
+
+/* ---- The first screen ------------------------------------------------------------------------*/
+
+.welcome {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.welcome-group {
+  margin: auto;
+  padding-top: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 26px;
+}
+
+.welcome-title {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.welcome-title .subtitle {
+  margin: 0;
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  text-align: left;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.step-number {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.step .secondary {
+  font-size: 13px;
+}
+
+.question {
+  width: 100%;
+  padding-top: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  text-align: left;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+.choice .button {
+  width: 100%;
+}
+
+.welcome-promise {
+  display: flex;
+  justify-content: center;
+  padding-bottom: 2px;
+}
+
+/* ---- Saving ----------------------------------------------------------------------------------*/
+
+.totals {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: center;
+  padding: 10px 0;
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.stat + .stat {
+  border-left: 1px solid var(--hairline);
+}
+
+.stat-number {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.projects {
+  display: flex;
+  flex-direction: column;
+}
+
+.project {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 0;
+}
+
+.project > .icon {
+  margin-top: 3px;
+}
+
+.project-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.project-name {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.project-name .headline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-tasks {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.folder-line {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A task's own folder, when it is not its project's. */
+.loose-folder {
+  padding: 8px 0;
+}
+
+.folder {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-height: 18px;
+}
+
+.folder .icon {
+  align-self: center;
+}
+
+.folder-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* What is said of a folder stays on the line of its path: the path gives way, not the words. */
+.folder > .footnote {
+  flex: none;
+  white-space: nowrap;
+}
+
+.folder-actions {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 6px;
+  flex: none;
+}
+
+.type-path {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.type-path .field {
+  flex: 1;
+}
+
+.result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.result-name {
+  font-size: 14px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+/* ---- Bringing over ---------------------------------------------------------------------------*/
+
+.dropzone {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 150px;
+  padding: 0 24px;
+  border: 1.5px dashed var(--accent-line);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font: inherit;
+  transition: background 0.15s ease-out, border-color 0.15s ease-out;
+}
+
+.dropzone:hover,
+.dropzone.targeted {
+  background: var(--accent-strong);
+}
+
+.dropzone.targeted {
+  border: 2px solid var(--accent);
+}
+
+.dropzone:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.dropzone .icon {
+  width: 30px;
+  height: 30px;
+  color: var(--accent);
+}
+
+.choose-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Folders that have not been found yet, and what to do about it. */
+.missing {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--orange-line);
+  border-radius: var(--radius-card);
+  background: var(--orange-soft);
+}
+
+.missing-text {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.missing-text .icon {
+  margin-top: 3px;
+  color: var(--orange);
+}
+
+.missing-text-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.missing-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.earlier {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.earlier-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.earlier-row > .icon {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.earlier-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.backup-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: var(--radius-card);
+  background: var(--fill);
+  text-align: left;
+}
+
+.backup-card > .icon {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
+.backup-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ---- A problem, and work going on ------------------------------------------------------------*/
+
+/* A problem, where the person is looking, with what to do about it. */
+.banner {
+  max-width: var(--column);
+  width: 100%;
+  margin: 16px auto 0;
+  padding: 0 var(--pad);
+}
+
+.banner-box {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: start;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--orange-line);
+  border-radius: var(--radius-card);
+  background: var(--control);
+}
+
+.banner-icon {
+  margin-top: 2px;
+  color: var(--orange);
+}
+
+.banner .button.quiet {
+  align-self: start;
+  margin: -4px -6px 0 0;
+}
+
+.banner-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.banner-text .callout {
+  white-space: pre-line;
+  user-select: text;
+}
+
+/* Covers the window while work is going on, and says what. */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--overlay);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .overlay {
+    background: var(--overlay);
+    backdrop-filter: blur(24px) saturate(160%);
+  }
+}
+
+.overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  padding: 28px 36px;
+  border-radius: 12px;
+  background: var(--window);
+  box-shadow: var(--shadow);
+  color: var(--secondary);
+  text-align: center;
+}
+
+.spinner {
+  width: 22px;
+  height: 22px;
+  border: 2.5px solid var(--fill-strong);
+  border-top-color: var(--text);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ---- Questions -------------------------------------------------------------------------------*/
+
+dialog {
+  width: min(380px, calc(100vw - 40px));
+  padding: 20px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--control);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+dialog::backdrop {
+  background: var(--dialog-backdrop);
+}
+
+.dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.dialog-text {
+  margin-top: 6px;
+  color: var(--secondary);
+}
+
+.dialog-buttons {
+  margin-top: 18px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* ---- Smaller windows -------------------------------------------------------------------------*/
+
+@media (max-width: 540px) {
+  .steps,
+  .choices {
+    grid-template-columns: 1fr;
+  }
+
+  .welcome-group {
+    padding-top: 0;
+  }
+
+  .choose-file,
+  .missing-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation: none;
+    border-style: dotted;
+  }
+
+  .dropzone,
+  .toggle input,
+  .toggle input::after {
+    transition: none;
+  }
+}

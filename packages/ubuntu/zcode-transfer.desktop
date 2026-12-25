@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ZCode Transfer
+GenericName=Move ZCode to another computer
+Comment=Move ZCode projects, tasks and conversations to another computer
+Exec=zcode-transfer
+Icon=zcode-transfer
+Terminal=false
+Categories=Utility;

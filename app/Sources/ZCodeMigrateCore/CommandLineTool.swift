@@ -6,30 +6,32 @@ import Foundation
 /// The command-line tool. Its flags, wording and exit codes match the JavaScript tool in
 /// `bin/zcode-migrate.mjs`, so both can be run on the same export and their output compared.
 public enum CommandLineTool {
+    // The same text as the JavaScript tool's, apart from the `app` command only it has.
     public static let help = """
-    zcode-migrate — move ZCode projects, tasks and their conversations to another Mac.
+    zcode-migrate — move ZCode projects, tasks and their conversations to another computer.
 
     Usage
-      zcode-migrate export [--zcode-home DIR] [--out DIR] [--metadata-only] [--include-automations] [--force]
-      zcode-migrate import --archive DIR [--zcode-home DIR] [--map OLD=NEW]... [--apply]
+      zcode-migrate export [--zcode-home DIR] [--out DIR_OR_FILE] [--metadata-only] [--include-automations] [--force]
+      zcode-migrate import --archive DIR_OR_FILE [--zcode-home DIR] [--map OLD=NEW]... [--apply]
                           [--allow-running] [--allow-unresolved] [--allow-newer-source]
 
-      --zcode-home DIR       ZCode data root (default ~/.zcode). Set it if you moved the data directory in Settings.
-      --out DIR              Export destination (default ./zcode-export-<date>). Must be empty unless --force.
+      --zcode-home DIR       ZCode data root (default ~/.zcode, or ZCODE_DATA_BASE_DIR/.zcode). Set it if you moved the data directory in Settings.
+      --out DIR              Export destination (default ./zcode-export-<date>): a folder, which must be empty unless
+                             --force; or a file ending in .zcodetransfer, the one file the ZCode Transfer apps open.
       --metadata-only        Export projects and tasks without conversations.
       --include-automations  Also export automation definitions (they import paused).
-      --archive DIR          The export folder to import, or a .zcodetransfer file saved by ZCode Transfer.
+      --archive DIR          The export to import: its folder, or one .zcodetransfer file.
       --map OLD=NEW          Rewrite a folder path. Repeatable; longest match wins.
       --apply                Write. Without it, import only prints the plan and touches nothing.
       --allow-running        Import even if ZCode appears to be running.
-      --allow-unresolved     Import even if some folders do not exist on this Mac.
+      --allow-unresolved     Import even if some folders do not exist on this computer.
       --allow-newer-source   Import an export made by a newer ZCode (unsupported).
       --json                 Print the result as JSON.
 
     Examples
-      On the old Mac
+      On the old computer
         zcode-migrate export
-      On the new Mac (after starting and quitting ZCode once)
+      On the new computer (after starting and quitting ZCode once)
         zcode-migrate import --archive ~/Desktop/zcode-export-2026-12-24 --map /Users/anna=/Users/anna2
         zcode-migrate import --archive ~/Desktop/zcode-export-2026-12-24 --map /Users/anna=/Users/anna2 --apply
     """
@@ -75,7 +77,7 @@ public enum CommandLineTool {
         if options.command == "export" {
             let directory = options.out ?? resolvePath("zcode-export-\(utcToday())")
             let result = try runExport(ExportOptions(
-                zcodeHome: options.zcodeHome ?? join(NSHomeDirectory(), ".zcode"),
+                zcodeHome: options.zcodeHome ?? defaultDataRoot(),
                 out: URL(fileURLWithPath: directory),
                 metadataOnly: options.metadataOnly,
                 includeAutomations: options.includeAutomations,
@@ -95,7 +97,7 @@ public enum CommandLineTool {
             guard let archive = options.archive else { throw UserError("import needs --archive DIR") }
             let result = try runImport(ImportOptions(
                 archive: URL(fileURLWithPath: archive),
-                zcodeHome: options.zcodeHome ?? join(NSHomeDirectory(), ".zcode"),
+                zcodeHome: options.zcodeHome ?? defaultDataRoot(),
                 map: options.map,
                 apply: options.apply,
                 allowRunning: options.allowRunning,
@@ -162,8 +164,9 @@ public enum CommandLineTool {
     static func printExport(_ result: ExportResult) throws -> String {
         let outDir = result.outDir.path
         let manifest = result.manifest
+        let asOneFile = isTransferFile(result.outDir)
         // Re-read the finished export rather than trusting in-memory state: it is what the user will move.
-        let archive = try openArchive(DirectorySource(root: result.outDir), name: outDir)
+        let archive = try openArchive(at: result.outDir)
         let projectsDocument = try archive.readJson("projects.json")
         let projects = projectsDocument["projects"].objects
         let roots = projectsDocument["project_roots"].objects
@@ -185,7 +188,7 @@ public enum CommandLineTool {
             for root in folders {
                 let path = root["root_path"]?.string ?? ""
                 let missing = rootInfo.value(path, "exists").bool == false
-                lines.append("      \(path)\(missing ? "   [missing on this Mac]" : "")")
+                lines.append("      \(path)\(missing ? "   [missing on this computer]" : "")")
             }
         }
         let uncategorized = tasks.filter { nonEmpty($0["project_id"] ?? .null) == nil }.count
@@ -207,8 +210,8 @@ public enum CommandLineTool {
             lines += warnings.map { "    - \($0)" }
         }
         lines.append("The export contains every exported conversation and your folder paths, but no credentials.")
-        lines.append("Next: move the folder to the new Mac, start and quit ZCode there once, then run")
-        lines.append("  zcode-migrate import --archive \(outDir) --map \(manifest["dataRoot"]?.string ?? "unknown")=<ZCode data root on the new Mac>")
+        lines.append("Next: move the \(asOneFile ? "file" : "folder") to the new computer, start and quit ZCode there once, then run")
+        lines.append("  zcode-migrate import --archive \(outDir) --map \(manifest["dataRoot"]?.string ?? "unknown")=<ZCode data root on the new computer>")
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -225,7 +228,7 @@ public enum CommandLineTool {
         for entry in plan.maps { out.append("  \(entry.from)  →  \(entry.to)   [\(entry.reason ?? "rule")]") }
         out.append("")
         if !plan.unresolved.isEmpty {
-            out.append("Folders that do not exist on this Mac")
+            out.append("Folders that do not exist on this computer")
             for entry in plan.unresolved {
                 out.append("  ✗ \(entry.label)")
                 out.append("      \(entry.original)\(entry.mapped != entry.original ? "  →  \(entry.mapped)" : "")")
@@ -248,7 +251,7 @@ public enum CommandLineTool {
         let inserted = plan.tasks.filter { $0.action == .insert }
         out.append("Tasks (\(plan.tasks.count))")
         out.append("  import  \(inserted.count)")
-        out.append("  skip    \(plan.counts.tasksExisting) already on this Mac, \(plan.counts.tasksPurged) permanently deleted on this Mac")
+        out.append("  skip    \(plan.counts.tasksExisting) already on this computer, \(plan.counts.tasksPurged) permanently deleted on this computer")
         for task in inserted {
             let sessions = task.sessions.filter { $0.action == .insert }
             out.append("    + \(task.title.isEmpty ? task.taskID : task.title)")
@@ -280,7 +283,7 @@ public enum CommandLineTool {
         }
 
         if result.noop {
-            out.append("Nothing to write: everything in this export is already on this Mac. No backup was taken.")
+            out.append("Nothing to write: everything in this export is already on this computer. No backup was taken.")
         } else if result.applied {
             out.append("Done. \(plan.counts.tasksImported) task(s) imported. To undo: quit ZCode and follow \(join(result.backupDir ?? "", "backup.json")).")
         } else if plan.blocked {

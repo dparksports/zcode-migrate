@@ -74,6 +74,8 @@ public func plainWarnings(_ warnings: [String]) -> [String] {
             shown.append("\(counted(count, "task")) \(count == 1 ? "was" : "were") still running when the file was saved. \(count == 1 ? "It comes" : "They come") over as not running.")
         } else if let count = leadingNumber(of: warning), warning.hasSuffix("CLI session(s) have no task row and were not exported.") {
             shown.append("\(counted(count, "conversation")) from the command line \(count == 1 ? "has" : "have") no task in ZCode, and \(count == 1 ? "is" : "are") not in the file.")
+        } else if let count = leadingNumber(of: warning), warning.hasSuffix(" session_input row(s) have an id this computer already has for another conversation, and are imported under new ids.") {
+            shown.append("\(counted(count, "queued message")) in the file \(count == 1 ? "has" : "have") the same id as \(count == 1 ? "one" : "ones") already on this computer. \(count == 1 ? "It comes" : "They come") over under \(count == 1 ? "a new id" : "new ids"); nothing here is replaced.")
         } else if let table = between(warning, "This ZCode has no ", " table; "), let count = leadingNumber(of: after(warning, " table; ")) {
             shown.append("The ZCode on this Mac has no place for \(counted(count, "entry", "entries")) of the file (“\(table)”), so \(count == 1 ? "it is" : "they are") left out.")
         } else if warning.hasPrefix("meta_json of task "), warning.hasSuffix(" is not valid JSON; kept as is.") {

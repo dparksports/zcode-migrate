@@ -2,38 +2,47 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Dan Park <dpark.sports@gmail.com>
 
-import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { startApp } from "../lib/app/server.mjs";
 import { UserError } from "../lib/errors.mjs";
 import { runExport } from "../lib/export.mjs";
 import { runImport, summarize } from "../lib/import.mjs";
+import { defaultDataRoot } from "../lib/stores.mjs";
 
-const HELP = `zcode-migrate — move ZCode projects, tasks and their conversations to another Mac.
+const HELP = `zcode-migrate — move ZCode projects, tasks and their conversations to another computer.
 
 Usage
-  zcode-migrate export [--zcode-home DIR] [--out DIR] [--metadata-only] [--include-automations] [--force]
-  zcode-migrate import --archive DIR [--zcode-home DIR] [--map OLD=NEW]... [--apply]
+  zcode-migrate export [--zcode-home DIR] [--out DIR_OR_FILE] [--metadata-only] [--include-automations] [--force]
+  zcode-migrate import --archive DIR_OR_FILE [--zcode-home DIR] [--map OLD=NEW]... [--apply]
                       [--allow-running] [--allow-unresolved] [--allow-newer-source]
+  zcode-migrate app [--port N] [--no-open]
 
-  --zcode-home DIR       ZCode data root (default ~/.zcode). Set it if you moved the data directory in Settings.
-  --out DIR              Export destination (default ./zcode-export-<date>). Must be empty unless --force.
+  --zcode-home DIR       ZCode data root (default ~/.zcode, or ZCODE_DATA_BASE_DIR/.zcode). Set it if you moved the data directory in Settings.
+  --out DIR              Export destination (default ./zcode-export-<date>): a folder, which must be empty unless
+                         --force; or a file ending in .zcodetransfer, the one file the ZCode Transfer apps open.
   --metadata-only        Export projects and tasks without conversations.
   --include-automations  Also export automation definitions (they import paused).
-  --archive DIR          The export folder to import.
+  --archive DIR          The export to import: its folder, or one .zcodetransfer file.
   --map OLD=NEW          Rewrite a folder path. Repeatable; longest match wins.
   --apply                Write. Without it, import only prints the plan and touches nothing.
   --allow-running        Import even if ZCode appears to be running.
-  --allow-unresolved     Import even if some folders do not exist on this Mac.
+  --allow-unresolved     Import even if some folders do not exist on this computer.
   --allow-newer-source   Import an export made by a newer ZCode (unsupported).
   --json                 Print the result as JSON.
 
+  app [--port N] [--no-open]
+                         ZCode Transfer: the same two steps as a page in your browser, in plain words,
+                         for someone who would rather not read this. --no-open prints the page's
+                         address instead of opening the browser.
+
 Examples
-  On the old Mac
+  On the old computer
     zcode-migrate export
-  On the new Mac (after starting and quitting ZCode once)
+  On the new computer (after starting and quitting ZCode once)
     zcode-migrate import --archive ~/Desktop/zcode-export-2026-12-24 --map /Users/anna=/Users/anna2
     zcode-migrate import --archive ~/Desktop/zcode-export-2026-12-24 --map /Users/anna=/Users/anna2 --apply
+  On Windows
+    zcode-migrate import --archive "ZCode Transfer 2026-12-25.zcodetransfer" --map C:\\Users\\anna=D:\\Users\\anna2 --apply
 `;
 
 async function main(argv) {
@@ -45,7 +54,7 @@ async function main(argv) {
 
   if (options.command === "export") {
     const out = options.out ?? resolve(`zcode-export-${new Date().toISOString().slice(0, 10)}`);
-    const result = await runExport({ ...options, zcodeHome: options.zcodeHome ?? join(homedir(), ".zcode"), out });
+    const result = await runExport({ ...options, zcodeHome: options.zcodeHome ?? defaultDataRoot(), out });
     if (options.json) printJson({ out: result.outDir, ...result.manifest });
     else await printExport(result);
     return 0;
@@ -53,10 +62,18 @@ async function main(argv) {
 
   if (options.command === "import") {
     if (!options.archive) throw new UserError("import needs --archive DIR");
-    const result = await runImport({ ...options, zcodeHome: options.zcodeHome ?? join(homedir(), ".zcode") });
+    const result = await runImport({ ...options, zcodeHome: options.zcodeHome ?? defaultDataRoot() });
     if (options.json) printJson(summarize(result));
     else printImport(result);
     return result.applied ? 0 : result.plan.blocked ? 1 : 0;
+  }
+
+  if (options.command === "app") {
+    // The page is the app; this process serves it until the person closes the tab.
+    const app = await startApp({ port: Number(options.port ?? 0), open: !options["no-open"] });
+    // When the browser was not opened for the person, the page has to be pointed at by hand.
+    if (options["no-open"]) process.stdout.write(`ZCode Transfer is at ${app.url}\n`);
+    return app.done;
   }
 
   throw new UserError(`Unknown command "${options.command}". Run with --help for usage.`, { detail: "" });
@@ -83,6 +100,8 @@ function parseArgs(argv) {
       case "--allow-unresolved": options.allowUnresolved = true; break;
       case "--allow-newer-source": options.allowNewerSource = true; break;
       case "--json": options.json = true; break;
+      case "--port": options.port = value(); break;
+      case "--no-open": options["no-open"] = true; break;
       default:
         if (arg.startsWith("-")) throw new UserError(`Unknown option ${arg}`);
         if (options.command) throw new UserError(`Unexpected argument ${arg}`);
@@ -92,8 +111,7 @@ function parseArgs(argv) {
   return options;
 }
 
-async function printExport({ outDir, manifest }) {
-  const readJson = async (name) => JSON.parse(await readFile(join(outDir, name), "utf8"));
+async function printExport({ outDir, manifest, transferFile, readJson }) {
   const { projects, project_roots: roots, roots: rootInfo } = await readJson("projects.json");
   const { tasks } = await readJson("tasks.json");
   const taskCount = (projectId) => tasks.filter((task) => task.project_id === projectId).length;
@@ -110,7 +128,7 @@ async function printExport({ outDir, manifest }) {
     const folders = roots.filter((root) => root.project_id === project.project_id);
     lines.push(`  ${project.name}  (${count(folders.length, "folder")}, ${count(taskCount(project.project_id), "task")})`);
     for (const root of folders) {
-      lines.push(`      ${root.root_path}${rootInfo?.[root.root_path]?.exists === false ? "   [missing on this Mac]" : ""}`);
+      lines.push(`      ${root.root_path}${rootInfo?.[root.root_path]?.exists === false ? "   [missing on this computer]" : ""}`);
     }
   }
   const uncategorized = tasks.filter((task) => !task.project_id).length;
@@ -128,8 +146,8 @@ async function printExport({ outDir, manifest }) {
   if (manifest.warnings.length > 0) lines.push("  Warnings:", ...manifest.warnings.map((warning) => `    - ${warning}`));
   lines.push(
     "The export contains every exported conversation and your folder paths, but no credentials.",
-    "Next: move the folder to the new Mac, start and quit ZCode there once, then run",
-    `  zcode-migrate import --archive ${outDir} --map ${manifest.dataRoot}=<ZCode data root on the new Mac>`,
+    `Next: move the ${transferFile ? "file" : "folder"} to the new computer, start and quit ZCode there once, then run`,
+    `  zcode-migrate import --archive ${outDir} --map ${manifest.dataRoot}=<ZCode data root on the new computer>`,
   );
   process.stdout.write(`${lines.join("\n")}\n`);
 }
@@ -149,7 +167,7 @@ function printImport(result) {
   for (const entry of plan.maps) out.push(`  ${entry.from}  →  ${entry.to}   [${entry.reason}]`);
   out.push("");
   if (plan.unresolved.length > 0) {
-    out.push("Folders that do not exist on this Mac");
+    out.push("Folders that do not exist on this computer");
     for (const entry of plan.unresolved) {
       out.push(`  ✗ ${entry.label}`, `      ${entry.original}${entry.mapped !== entry.original ? `  →  ${entry.mapped}` : ""}`);
     }
@@ -171,7 +189,7 @@ function printImport(result) {
   const inserted = plan.tasks.filter((task) => task.action === "insert");
   out.push(`Tasks (${plan.tasks.length})`);
   out.push(`  import  ${inserted.length}`);
-  out.push(`  skip    ${plan.counts.tasksExisting} already on this Mac, ${plan.counts.tasksPurged} permanently deleted on this Mac`);
+  out.push(`  skip    ${plan.counts.tasksExisting} already on this computer, ${plan.counts.tasksPurged} permanently deleted on this computer`);
   for (const task of inserted) {
     const sessions = task.sessions.filter((session) => session.action === "insert");
     out.push(`    + ${task.title || task.taskId}`);
@@ -195,7 +213,7 @@ function printImport(result) {
   if (plan.warnings.length > 0) out.push("Warnings:", ...plan.warnings.map((warning) => `  - ${warning}`), "");
 
   if (result.noop) {
-    out.push("Nothing to write: everything in this export is already on this Mac. No backup was taken.");
+    out.push("Nothing to write: everything in this export is already on this computer. No backup was taken.");
   } else if (applied) {
     out.push(`Done. ${plan.counts.tasksImported} task(s) imported. To undo: quit ZCode and follow ${join(backupDir, "backup.json")}.`);
   } else if (plan.blocked) {

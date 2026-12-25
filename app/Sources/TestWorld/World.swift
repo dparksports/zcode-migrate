@@ -51,6 +51,24 @@ public func insert(_ db: Database, _ table: String, _ row: JSONObject) throws {
     try insertRow(db, "main", table, row, row.keys)
 }
 
+/// A `session_input` row as ZCode writes the notice of a finished background task, under the id of a runtime command.
+public func backgroundNotice(_ id: String, _ sessionID: String) -> JSONObject {
+    [
+        "id": .string(id), "session_id": .string(sessionID), "kind": .string("backgroundNotification"), "delivery": .string("queue"),
+        "payload": .string(JSON.stringify(["text": .string("notice \(id)")])), "admitted_sequence": .int(1), "promoted_sequence": .null,
+        "promoted_message_id": .null, "status": .string("promoted"), "status_reason": .null, "time_created": .int(T0), "time_updated": .int(T0),
+    ]
+}
+
+/// A conversation that is this computer's own, `sess_mine`, with background notices of the given ids.
+public func ownConversation(_ db: Database, _ directory: String, _ noticeIDs: [String]) throws {
+    try insert(db, "session", [
+        "id": .string("sess_mine"), "project_id": .string("p-mine"), "slug": .string("mine"), "directory": .string(directory),
+        "title": .string("mine"), "version": .string(APP), "time_created": .int(T0), "time_updated": .int(T0),
+    ])
+    for id in noticeIDs { try insert(db, "session_input", backgroundNotice(id, "sess_mine")) }
+}
+
 public func initGitRepo(_ path: String, _ remote: String?) throws {
     try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     try git(["init", "-q", path])

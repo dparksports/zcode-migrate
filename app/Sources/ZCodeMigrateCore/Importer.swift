@@ -155,6 +155,7 @@ public struct ImportCounts: Sendable, Equatable {
     public var sessionsExisting = 0
     public var messages = 0
     public var parts = 0
+    public var inputsWithNewIds = 0
     public var groupRows = 0
     public var automations = 0
     public var snapshots = 0
@@ -203,7 +204,7 @@ public func runImport(_ options: ImportOptions) throws -> ImportResult {
     let archive = try openArchive(at: options.archive)
     let stores = Stores(dataRoot: resolvePath(options.zcodeHome))
     for path in [stores.tasksIndex, stores.cliDb] where !isFile(path) {
-        throw UserError("ZCode database not found: \(path)", detail: "Start ZCode once on this Mac so it creates its databases, then import.")
+        throw UserError("ZCode database not found: \(path)", detail: "Start ZCode once on this computer so it creates its databases, then import.")
     }
     if options.apply, !options.allowRunning, try isAppRunning(options.runningMarkers) {
         throw UserError("ZCode appears to be running.", detail: "Quit ZCode before importing: the importer must be the only writer. Or pass --allow-running.")
@@ -269,7 +270,7 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
     let sourceVersion = archive.appVersion
     let targetVersion = try detectAppVersion(db, "cli")
     if !options.allowNewerSource, compareVersions(sourceVersion, targetVersion) > 0 {
-        throw UserError("The export was made with ZCode \(sourceVersion ?? "?"), which is newer than ZCode \(targetVersion ?? "?") on this Mac.", detail: "Upgrade ZCode on this Mac first. --allow-newer-source imports anyway, in a direction that is not supported.")
+        throw UserError("The export was made with ZCode \(sourceVersion ?? "?"), which is newer than ZCode \(targetVersion ?? "?") on this computer.", detail: "Upgrade ZCode on this computer first. --allow-newer-source imports anyway, in a direction that is not supported.")
     }
 
     // ---- Path maps: explicit, data root, then git-remote matching ---------------------------
@@ -294,7 +295,7 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
         if candidates.count == 1 {
             maps.append(MapEntry(from: oldPath, to: candidates[0], reason: "same git remote"))
         } else if candidates.count > 1 {
-            warnings.append("\(candidates.count) folders on this Mac share the git remote of \(oldPath); add --map to choose one.")
+            warnings.append("\(candidates.count) folders on this computer share the git remote of \(oldPath); add --map to choose one.")
         }
     }
     mapper = PathMapper(maps.map { PathMapper.Entry(from: $0.from, to: $0.to, reason: $0.reason) })
@@ -360,6 +361,10 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
     let existingSessionIDs = Set(try rowsWhereIn(db, "cli", "session", "id", allSessionIDs).compactMap { $0["id"]?.string })
     let purgedSessionIDs = Set(try tableExists(db, "cli", "session_purge") ? db.query("SELECT session_id FROM session_purge").compactMap { $0["session_id"]?.string } : [])
     let automationIDs = Set(automations.compactMap { $0["automation_id"]?.string })
+    // ZCode names the notice of a finished background task from a counter that starts again at 1 with every launch
+    // (`runtime_command_6`), so every computer has such ids, each for one of its own conversations. An input of the
+    // file whose id is taken here comes in under a new one (`inputIDAssigner`).
+    let inputIDForTarget = columns.transcripts["session_input"] != nil ? inputIDAssigner(db) : nil
 
     var placements: [String: Placement] = [:]
     var taskPlan: [TaskPlan] = []
@@ -428,7 +433,12 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
                     let order = table.order.filter { targetColumns.contains($0) }
                     let rows = orderBy(order)((file[table.table]?.array ?? []).filter { $0["session_id"].string == sessionID }.compactMap { $0.object })
                     if rows.isEmpty { continue }
-                    entry.tables.append(TableRows(table: table.table, kept: intersectColumns(rows[0], targetColumns).kept, rows: rows))
+                    var written = rows
+                    if let inputIDForTarget, table.table == "session_input" {
+                        written = try rows.map { try inputIDForTarget($0, sessionID) }
+                        counts.inputsWithNewIds += zip(written, rows).filter { $0 != $1 }.count
+                    }
+                    entry.tables.append(TableRows(table: table.table, kept: intersectColumns(rows[0], targetColumns).kept, rows: written))
                     if table.table == "message" { counts.messages += rows.count }
                     if table.table == "part" { counts.parts += rows.count }
                 }
@@ -439,6 +449,9 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
         }
         counts.tasksImported += 1
         taskPlan.append(TaskPlan(taskID: taskID, action: .insert, reason: nil, title: title, row: row, kept: taskColumns.kept, sessions: sessions))
+    }
+    if counts.inputsWithNewIds > 0 {
+        warnings.append("\(counts.inputsWithNewIds) session_input row(s) have an id this computer already has for another conversation, and are imported under new ids.")
     }
 
     // ---- Groups: only for tasks that are (or become) present --------------------------------
@@ -519,7 +532,7 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
     }
     let blocking = options.allowUnresolved ? [] : uniqueUnresolved.filter { !options.allowedUnresolved.contains($0.mapped) }
     if !uniqueUnresolved.isEmpty {
-        warnings.append("\(uniqueUnresolved.count) path(s) do not exist on this Mac. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths.")
+        warnings.append("\(uniqueUnresolved.count) path(s) do not exist on this computer. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths.")
     }
     return ImportPlan(
         maps: maps,
@@ -552,12 +565,12 @@ private func checkTargetSchema(db: Database, hasTranscripts: Bool, hasAutomation
     func require(_ schema: String, _ table: String, _ required: [String]) throws {
         let store = schema == "cli" ? "session" : "task index"
         guard try tableExists(db, schema, table) else {
-            throw UserError("This ZCode has no \(table) table in its \(store) database.", detail: "It is too old for this export. Upgrade ZCode on this Mac, start it once, then import.")
+            throw UserError("This ZCode has no \(table) table in its \(store) database.", detail: "It is too old for this export. Upgrade ZCode on this computer, start it once, then import.")
         }
         let have = Set(try tableColumns(db, schema, table))
         let missing = required.filter { !have.contains($0) }
         if !missing.isEmpty {
-            throw UserError("This ZCode's \(table) table lacks \(missing.joined(separator: ", ")).", detail: "It is too old for this export. Upgrade ZCode on this Mac, start it once, then import.")
+            throw UserError("This ZCode's \(table) table lacks \(missing.joined(separator: ", ")).", detail: "It is too old for this export. Upgrade ZCode on this computer, start it once, then import.")
         }
     }
     try require("main", "hosts", ["host_id"])
@@ -616,6 +629,29 @@ private func buildTaskRow(_ task: JSONObject, placement: Placement, mapper: Path
     row["meta_json"] = .string(rewriteMeta(task["meta_json"] ?? .null, mapper: mapper, workspacePath: placement.workspacePath, taskID: task["task_id"]?.string ?? "", warnings: &warnings))
     for column in TARGET_ASSIGNED_TASK_COLUMNS { row.remove(column) }
     return row
+}
+
+/// Decides the id each `session_input` row is written under: its own, unless this computer already has it for
+/// another conversation. A new id keeps the old one and names its conversation, so that the row can be traced back
+/// and its id is not easily taken again; should it be, a number is added until the id is free. Ids given out here
+/// are remembered, so that no row after them takes one. Nothing an import writes refers to an input's id:
+/// `session_target`, the one table with such a column, is not carried.
+private func inputIDAssigner(_ db: Database) -> (_ row: JSONObject, _ sessionID: String) throws -> JSONObject {
+    let onTarget = { (id: String) in try db.first("SELECT 1 FROM cli.session_input WHERE id = ?", [.text(id)]) != nil }
+    var given = Set<String>()
+    return { row, sessionID in
+        guard let old = row["id"]?.string, try onTarget(old) else { return row }
+        var id = "\(old):\(sessionID)"
+        var number = 2
+        while try onTarget(id) || given.contains(id) {
+            id = "\(old):\(sessionID):\(number)"
+            number += 1
+        }
+        given.insert(id)
+        var copy = row
+        copy["id"] = .string(id)
+        return copy
+    }
 }
 
 private func buildSessionRow(_ session: JSONObject, placement: Placement, mapper: PathMapper) -> JSONObject {
@@ -851,6 +887,7 @@ public func summarize(_ result: ImportResult) -> JSONObject {
     counts["sessionsExisting"] = .int(Int64(result.plan.counts.sessionsExisting))
     counts["messages"] = .int(Int64(result.plan.counts.messages))
     counts["parts"] = .int(Int64(result.plan.counts.parts))
+    counts["inputsWithNewIds"] = .int(Int64(result.plan.counts.inputsWithNewIds))
     counts["groupRows"] = .int(Int64(result.plan.counts.groupRows))
     counts["automations"] = .int(Int64(result.plan.counts.automations))
     counts["snapshots"] = .int(Int64(result.plan.counts.snapshots))

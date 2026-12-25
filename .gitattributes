@@ -1,0 +1,3 @@
+# Windows runs a batch file, and shows a text file, only with its own line endings.
+*.cmd text eol=crlf
+packages/windows/*.txt text eol=crlf

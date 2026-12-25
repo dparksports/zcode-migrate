@@ -373,6 +373,53 @@ extension Acceptance.ImportScenarios {
         #expect(try [indexDump(), cliDump()] == before)
     }
 
+    @Test("IMP22 an input whose id this computer already has for a conversation of its own comes in under a new id")
+    func imp22() throws {
+        // ZCode names the notice of a finished background task from a counter that starts again at 1 with every launch
+        // (`runtime_command_6`), so both computers have that id, each for another conversation.
+        let file = join(world.root, "imp22")
+        try copyTree(world.archive.outDir.path, file)
+        for (taskID, id) in [("sess_t1-main", "runtime_command_7"), ("sess_t3-run", "runtime_command_6")] {
+            try doctor(file, "sessions/\(taskID).json") { value in
+                setting(value, "session_input", .array((value["session_input"].array ?? []) + [.object(backgroundNotice(id, taskID))]))
+            }
+        }
+
+        try world.freshTarget()
+        // This computer has a conversation of its own with notices of the same ids, and already a row named as the
+        // import would want to name the second one.
+        do {
+            let mine = try Database(path: world.newStores.cliDb, readOnly: false)
+            defer { mine.close() }
+            try ownConversation(mine, world.newPaths.alpha, ["runtime_command_6", "runtime_command_7", "runtime_command_7:sess_t1-main"])
+        }
+        let ownClause = "WHERE session_id = 'sess_mine' ORDER BY id"
+        let own = try rows(world.newStores.cliDb, "session_input", ownClause)
+
+        // Said before anything is written.
+        let fileURL = URL(fileURLWithPath: file)
+        let plan = try runImport(world.importOptions(archive: fileURL)).plan
+        #expect(plan.counts.inputsWithNewIds == 2)
+        #expect(plan.warnings == ["2 session_input row(s) have an id this computer already has for another conversation, and are imported under new ids."])
+
+        #expect(try runImport(world.importOptions(archive: fileURL, apply: true)).applied)
+        let inputs = try rows(world.newStores.cliDb, "session_input", "ORDER BY session_id, admitted_sequence, id")
+        #expect(inputs.map { "\($0["id"]?.string ?? "") \($0["session_id"]?.string ?? "") \($0["payload"]?.string ?? "")" } == [
+            "runtime_command_6 sess_mine {\"text\":\"notice runtime_command_6\"}",
+            "runtime_command_7 sess_mine {\"text\":\"notice runtime_command_7\"}",
+            "runtime_command_7:sess_t1-main sess_mine {\"text\":\"notice runtime_command_7:sess_t1-main\"}",
+            "i1 sess_t1-main {\"text\":\"hi\"}",
+            "runtime_command_7:sess_t1-main:2 sess_t1-main {\"text\":\"notice runtime_command_7\"}",
+            "runtime_command_6:sess_t3-run sess_t3-run {\"text\":\"notice runtime_command_6\"}",
+        ])
+        // What this computer had is as it was.
+        #expect(try rows(world.newStores.cliDb, "session_input", ownClause) == own)
+        // Importing the same file again brings nothing, and names nothing again.
+        let again = try runImport(world.importOptions(archive: fileURL, apply: true)).plan
+        #expect(again.writes == 0)
+        #expect(again.counts.inputsWithNewIds == 0)
+    }
+
     @Test("IMP19 a metadata-only export imports tasks without sessions")
     func imp19() throws {
         try world.freshTarget()

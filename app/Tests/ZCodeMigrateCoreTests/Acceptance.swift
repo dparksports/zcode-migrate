@@ -11,4 +11,5 @@ struct Acceptance {
     @Suite("Export", .serialized) struct ExportScenarios {}
     @Suite("Import", .serialized) struct ImportScenarios {}
     @Suite("Command line", .serialized) struct CommandLineScenarios {}
+    @Suite("One transfer file", .serialized) struct TransferFileScenarios {}
 }

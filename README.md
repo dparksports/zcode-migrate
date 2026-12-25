@@ -1,26 +1,28 @@
 # zcode-migrate
 
-Export ZCode **projects, their tasks and the conversations behind them** to a portable folder, and import them on another Mac.
+Export ZCode **projects, their tasks and the conversations behind them** to a portable folder or one file, and import them on another computer.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-dark.png">
-  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-light.png" alt="ZCode Transfer: the welcome screen, the save screen and the bring-over review">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-dark.png?v=2026.12.25.2">
+  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-light.png?v=2026.12.25.2" alt="ZCode Transfer: the welcome screen, the save screen and the bring-over review">
 </picture>
 
-Two front ends, one specification ([SPEC.md](SPEC.md)):
+Three front ends, one specification ([SPEC.md](SPEC.md)):
 
-- **The command line**, `./run.sh export|import`: the reference implementation, in JavaScript with no dependencies.
+- **The command line**, `./run.sh export|import`: the reference implementation, in JavaScript with no dependencies. It runs on macOS, and is written for Windows and Linux too.
 - **ZCode Transfer**, a native Mac app for people who would rather not open a terminal. It saves everything as one file on the old Mac and puts it in place on the new one. It runs on a second implementation of the same engine, in Swift (`app/`), which also builds a Swift `zcode-migrate` command line.
+- **The same ZCode Transfer as a page in your browser**, for Windows 11 and Ubuntu, where there is no Mac app: `./run.sh app`, or the launcher that comes in the download.
 
-Scenario ids in `test/e2e.mjs` (EXP…, IMP…, CLI…) match the spec's acceptance list. The Swift package runs the same scenarios against its own engine, and `app/Scripts/cross-check.sh` confirms that both tools produce the same export and the same import from the same data.
+Scenario ids in `test/e2e.mjs` (EXP…, IMP…, CLI…, APP…) match the spec's acceptance list. The Swift package runs the same scenarios against its own engine, and `app/Scripts/cross-check.sh` confirms that both tools produce the same export and the same import from the same data.
 
 > **Status: prototype.** Neither front end has been used on a live ZCode data root for import, only on throwaway copies. Read [Limitations](#limitations) before using it on data you care about.
 
 ## Requirements
 
-- macOS with ZCode installed. Linux and Windows are untested.
-- The command line needs nothing else to install: when no Node 24 is on the PATH, `run.sh` uses the Node runtime bundled inside the ZCode app.
+- ZCode installed. The Mac app and the Swift command line need macOS. The command line and the page are written for Windows 11 and Ubuntu as well, but **nothing has been run on either yet**: see [Limitations](#limitations).
+- The command line needs nothing else to install: when no Node 22.13 or later is on the PATH, the launcher uses the Node runtime bundled inside the ZCode app.
 - The Mac app and the Swift command line are built from source with the Command Line Tools (`xcode-select --install`). Xcode is not required.
+- ZCode's data is looked for in `~/.zcode`, or in `.zcode` under `ZCODE_DATA_BASE_DIR` when that is set, as ZCode itself does.
 
 ## Quick start
 
@@ -37,15 +39,20 @@ Scenario ids in `test/e2e.mjs` (EXP…, IMP…, CLI…) match the spec's accepta
 For whoever is moving Macs and would rather not see a command line. One window, one question at a time.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-dark.png">
-  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-light.png" alt="The old Mac saves one transfer file; it moves by AirDrop, USB stick or shared disk; the new Mac opens it and everything lands in ZCode">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-dark.png?v=2026.12.25.2">
+  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-light.png?v=2026.12.25.2" alt="The old Mac saves one transfer file; it moves by AirDrop, USB stick or shared disk; the new Mac opens it and everything lands in ZCode">
 </picture>
 
 **On the old Mac**, choose *Save a transfer file*. The window lists every project with its folders and tasks, marks folders that are missing, and saves everything as one file, `ZCode Transfer <date>.zcodetransfer`, wherever you choose. ZCode can stay open. Move the file with AirDrop, a USB stick or a shared disk.
 
 **On the new Mac**, open the file: double-click it, drag it onto the window, or choose it. The window shows what will come over and where each folder will be on this Mac. A folder it cannot find can be pointed at by hand, or found for you: point at the folder that holds your projects, and the rest are matched by git remote, then by folder name. Choose *Bring over*. ZCode is closed while its data changes and opened again afterwards. Every import can be undone from the same window; the window warns first that an undo also discards whatever was done in ZCode since.
 
-The transfer file is the export of the command line, zipped into one file. The Swift command line reads it as it is; for `./run.sh`, unpack it first (double-click it in Finder).
+The transfer file is the export of the command line, zipped into one file. Both command lines read it as it is, and write one when `--out` ends in `.zcodetransfer`:
+
+```sh
+./run.sh export --out "ZCode Transfer 2026-12-25.zcodetransfer"
+./run.sh import --archive "ZCode Transfer 2026-12-25.zcodetransfer" --map /Users/anna=/Users/anna2
+```
 
 The easiest way to get the app is the DMG on the [releases page](https://github.com/dparksports/zcode-migrate/releases): open it and drag ZCode Transfer to Applications. It is built for Apple Silicon and signed ad hoc, so macOS asks for permission on first launch: right-click the app and choose Open, or allow it under System Settings → Privacy & Security.
 
@@ -61,6 +68,40 @@ Built this way, the app is signed ad hoc too. It runs on the Mac that built it. 
 The app finds ZCode's data in `~/.zcode`, or where ZCode keeps it on a Mac whose data folder was moved (the setting is read from the app's own defaults, `defaults write com.dparksports.ZCodeTransfer zcodeDataRoot "<folder>/.zcode"`).
 
 The pictures in this README are drawn, not screenshotted: `app/Scripts/snapshots.sh` renders the screens, and `swift app/Scripts/make-infographic.swift app/preview docs` composes them with the same system font and colours the app uses, in light and dark.
+
+## ZCode Transfer on Windows 11 and Ubuntu
+
+The same two steps, in the design of the Mac app, as a page in your own browser. Nothing is installed: a small program on this computer serves the page and does the work, and the page talks only to it.
+
+| Windows 11 | Ubuntu |
+| --- | --- |
+| Unpack `zcode-transfer-windows-<version>.zip` | Unpack `zcode-transfer-ubuntu-<version>.tar.gz` |
+| Double-click **ZCode Transfer.cmd** | Run **zcode-transfer**, or double-click `zcode-transfer.sh` and choose Run |
+| The page opens in your default browser | The page opens in your default browser |
+
+Then it is the Mac app's two steps, in the same words. *Save a transfer file* on the old computer: your browser saves the file as a download. *Bring over from a file* on the new one: drop the file on the page, read what will change, find any folder it asks for, and choose *Bring Over*.
+
+It differs from the Mac app in three ways, each because a page in a browser can do less than an app:
+
+- **You quit ZCode yourself.** The Mac app closes ZCode for the import and opens it again. The page tells you ZCode is open and waits; nothing is written until it is closed. After the import it offers to open ZCode.
+- **The file is a download.** The browser saves it where it saves downloads, from where you move it with a USB stick or a shared disk.
+- **Where the system has no folder chooser, a path can be typed instead.** Ubuntu's desktops usually have one; `~` works for your home folder.
+
+To add it to your Activities on Ubuntu, run `./install.sh` from the unpacked folder. It installs into your home folder only; `./install.sh --remove` takes it out.
+
+Both downloads are built from the files in this repository, with nothing compiled, and are meant for the [releases page](https://github.com/dparksports/zcode-migrate/releases). To build them yourself:
+
+```sh
+packages/make.sh        # → dist/zcode-transfer-windows-<version>.zip, dist/zcode-transfer-ubuntu-<version>.tar.gz
+```
+
+Or, from a clone of this repository: `./run.sh app` opens the page; `./run.sh app --no-open` prints its address instead.
+
+The command line is there too, for anyone who wants it. It needs Node.js 22.13 or later, or ZCode, and on Windows its paths match the way Windows treats them, with either slash and in any letter case:
+
+```bat
+node bin\zcode-migrate.mjs import --archive "ZCode Transfer 2026-12-25.zcodetransfer" --map C:\Users\anna=D:\Users\anna2 --apply
+```
 
 ## Walkthrough: an old Mac with several ZCode projects
 
@@ -219,7 +260,7 @@ If something is wrong: quit ZCode and follow `~/.zcode/import-backups/<id>/backu
 
 ## How folders on the new Mac are found
 
-1. `--map` entries, longest match first, on path-segment boundaries (`/a/b` never rewrites `/a/bc`).
+1. `--map` entries, longest match first, on path-segment boundaries (`/a/b` never rewrites `/a/bc`). Windows paths match the way Windows treats them: `C:\Users\anna` covers `c:\users\ANNA\Projects` and `C:/Users/anna/Projects` alike, and what follows is written with the slash of the folder it is mapped to.
 2. The old data root maps to the new one.
 3. A project folder still missing is matched by git remote, when exactly one folder already open in ZCode on this Mac has the same remote.
 
@@ -242,7 +283,8 @@ If something is wrong: quit ZCode and follow `~/.zcode/import-backups/<id>/backu
 - **Refuses while ZCode runs**, unless you pass `--allow-running`.
 - **Refuses a damaged export.** Every file's size and SHA-256 are checked against the manifest before anything is read.
 - **Refuses an export from a newer ZCode** than the one installed here.
-- **The Mac app keeps no copy of its own.** What it saves passes through a private folder in the temp directory only while the file is being written. The copy is removed the moment that is over, the folder goes away when the app quits, and anything a crashed run left behind is removed at the next launch.
+- **The apps keep no copy of their own.** What they save passes through a private folder in the temp directory only while the file is being written, or offered. The copy is removed the moment that is over, the folder goes away when the app quits, and anything a crashed run left behind is removed at the next launch.
+- **The page is this computer's alone.** It is served on `127.0.0.1` only, and only to the tab the app opened, which carries a token that no other page or program has. The page runs no script and loads nothing from anywhere but the app; the transfer file never leaves the computer.
 
 ## Layout
 
@@ -252,9 +294,18 @@ lib/export.mjs          selection and normalization
 lib/import.mjs          path mapping, planning, single-transaction apply, backups
 lib/archive.mjs         export format: writing, and verification on reading
 lib/paths.mjs           re-implementations of ZCode's path-derived ids; the path mapper
+lib/transfer-file.mjs   the export as one zip file, read without unpacking and written in place
+lib/backups.mjs         undo: lists an import's backups, and puts one back
+lib/project-locator.mjs finds an old computer's project folders on the new one
+lib/warnings.mjs        the engine's reports, said in plain words for the screens
 lib/tables.mjs          table and column vocabulary shared by both directions
 lib/sqlite.mjs          read-only open, snapshot, schema introspection, insert
+lib/app/                ZCode Transfer on Windows and Ubuntu: the flow behind the screens
+                        (flow.mjs), what it needs from the computer (desktop.mjs), and the
+                        local server that gives the page to one tab (server.mjs)
+web/                    that page: index.html, app.css, app.js, with no build step
 test/e2e.mjs            end-to-end suite
+test/app-scenarios.mjs  its scenarios for the transfer file, Windows paths, undo and the page
 test/fixtures/schema/   table definitions of ZCode 0.18.4 (no data)
 app/Package.swift       the Swift package: one engine, two front ends, their tests
 app/Sources/ZCodeMigrateCore/     the engine: export, import, archives, SQLite, the same path rules
@@ -268,6 +319,9 @@ app/Scripts/build-app.sh          builds and signs ZCode Transfer.app
 app/Scripts/cross-check.sh        both tools on the same data; they must agree
 app/Scripts/snapshots.sh          renders the screens to app/preview/
 app/Scripts/make-infographic.swift  draws the README's pictures from those renders into docs/
+packages/windows/       the Windows launcher (a batch file) and its short guide
+packages/ubuntu/        the Ubuntu launcher, its installer, menu entry, icon and short guide
+packages/make.sh        builds both downloads into dist/
 ci.sh                   the CI pipeline
 ```
 
@@ -276,7 +330,7 @@ ci.sh                   the CI pipeline
 CI is a local script. It uses no cloud service and no network, and a release is cut only after it passes:
 
 ```sh
-./ci.sh                    # JavaScript tool → Swift build and tests → both tools compared
+./ci.sh                    # JavaScript tool → Swift build and tests → both tools compared → the two downloads
 ./test.sh                  # the JavaScript suite alone
 KEEP=1 ./test.sh           # leave the throwaway directory for inspection
 ONLY=IMP03,CLI04 ./test.sh # run a subset
@@ -285,12 +339,14 @@ ONLY=IMP03,CLI04 ./test.sh # run a subset
 
 The suites build two synthetic Macs from the schema fixtures and never read a real data directory. They need `git` on the PATH for the remote-matching scenarios; CI also needs `sqlite3` and the Command Line Tools.
 
-The JavaScript suite is the reference: 39 scenarios. The Swift package runs the same scenarios against the Swift engine, plus the tests that are the app's own (finding folders on the new Mac, reading a database ZCode has quit, and the flow behind each screen). `app/Scripts/cross-check.sh` then seeds one pair of Macs, exports with both tools, and imports each tool's export with each tool: every exported file must be byte-identical, and every resulting database the same row for row.
+The JavaScript suite is the reference: 55 scenarios. The Swift package runs them against the Swift engine, plus the tests that are the app's own (finding folders on the new Mac, reading a database ZCode has quit, and the flow behind each screen). `app/Scripts/cross-check.sh` then seeds one pair of Macs, exports with both tools, as a folder and as one transfer file, and imports each tool's export with each tool: every exported file must be byte-identical, and every resulting database the same row for row. The last step builds the two downloads and runs their launchers as far as a Mac can.
 
 ## Limitations
 
 - **Not yet proven end to end in ZCode.** The databases it writes are verified row by row, and export/import were exercised on real data through the command line into a sandbox. What has not been done is importing into a live ZCode and opening the result in the app.
 - **The Mac app has been exercised without a person at the window.** Its flow is tested end to end against a sandbox, with a stand-in for the save and open panels, Finder and ZCode itself, and every screen is rendered and reviewed in light and dark. The real panels, a real quit and relaunch of ZCode, and a drag from Finder have not been tried by hand. It has run on one Mac only.
+- **Nothing has been run on Windows 11 or on Ubuntu.** The page was written there and looked at in a browser on this Mac, in light and dark; its flow is tested against a stand-in for the computer, and its launcher and installer are run by CI on a Mac. What has not been done is any of it on either system: Edge and Firefox, the real folder choosers, a real quit and relaunch of ZCode there, and `ZCode.exe` used as the runtime. Treat the first run on each as a test.
+- **The page has been looked at in one browser engine**, the one in ZCode, on one Mac. It follows the system appearance and uses the system's accent colour where the browser has one; other browsers and other systems may differ in small ways.
 - **The Mac app is signed ad hoc.** It is not notarized. On a Mac other than the one that built it, macOS asks for permission to open it the first time. Handing it to other people needs a Developer ID signature and notarization, which need Xcode's `notarytool` and an Apple Developer account.
 - **ZCode's data folder is found, not asked for.** The app uses `~/.zcode`, or the folder recorded as described under [ZCode Transfer](#zcode-transfer-the-mac-app). There is no screen to choose it.
 - **Workflow journals and usage records are left behind** (`session_task_link`, `workflow_*`, `dwf_*`, `model_usage`, `turn_usage`, `tool_usage`). A task that ran a script or dynamic workflow keeps its conversation but not its run track. The export reports the counts.
@@ -298,7 +354,7 @@ The JavaScript suite is the reference: 39 scenarios. The Swift package runs the 
 - **Paths inside messages are not rewritten.** Tool inputs and file states still name the old locations; resuming such a task skips unreadable file state rather than failing.
 - **Worktree tasks become ordinary tasks** of their repository. The worktree directory does not exist on the new Mac.
 - **Automations import paused, and nothing beyond that is verified.** No machine used for testing had automation data. Confirm that ZCode's scheduler handles a paused row before relying on it.
-- **Import requires ZCode to be quit.** The command line refuses while ZCode runs; the Mac app quits ZCode itself and opens it again afterwards. An in-app version should use a phased ledger instead; see the spec.
+- **Import requires ZCode to be quit.** The command line refuses while ZCode runs; the Mac app quits ZCode itself and opens it again afterwards; the page asks you to, and checks. An in-app version should use a phased ledger instead; see the spec.
 - **Columns this tool does not know about are carried as-is.** That is deliberate, because the installed schema runs ahead of the public source, but it means an unknown column holding a machine-specific value would travel unchanged.
 
 ## Where this would live in ZCode

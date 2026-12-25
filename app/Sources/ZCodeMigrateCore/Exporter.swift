@@ -42,7 +42,13 @@ public func runExport(_ options: ExportOptions) throws -> ExportResult {
     for path in [stores.tasksIndex, stores.cliDb] where !isFile(path) {
         throw UserError("ZCode database not found: \(path)")
     }
-    try assertOutputDir(options.out, force: options.force)
+    // One transfer file can stand for the whole export: it is made beside the file, then packed into it.
+    let asOneFile = isTransferFile(options.out)
+    if asOneFile {
+        try assertOutputFile(options.out, force: options.force)
+    } else {
+        try assertOutputDir(options.out, force: options.force)
+    }
 
     let staging = makeTemporaryDirectory("zcode-export-")
     defer { try? FileManager.default.removeItem(at: staging) }
@@ -53,7 +59,24 @@ public func runExport(_ options: ExportOptions) throws -> ExportResult {
     let index = try Database(path: indexSnapshot)
     let cli = try Database(path: cliSnapshot)
     defer { index.close(); cli.close() }
-    return try buildArchive(index: index, cli: cli, stores: stores, outDir: options.out, options: options)
+    let folder = asOneFile ? URL(fileURLWithPath: join(staging.path, "export")) : options.out
+    let result = try buildArchive(index: index, cli: cli, stores: stores, outDir: folder, options: options)
+    if asOneFile {
+        // The folder the file goes into may not exist yet, as it would not for a folder the tool writes itself.
+        try FileManager.default.createDirectory(at: options.out.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try TransferFile.write(directory: folder, to: options.out)
+    }
+    return ExportResult(outDir: options.out, manifest: result.manifest)
+}
+
+/// Whether a destination names a transfer file: the whole export as one file, which the apps open.
+public func isTransferFile(_ destination: URL) -> Bool {
+    destination.path.lowercased().hasSuffix(".\(TransferFile.fileExtension)")
+}
+
+private func assertOutputFile(_ file: URL, force: Bool) throws {
+    guard !force, isFile(file.path) else { return }
+    throw UserError("Output file exists: \(file.path)", detail: "Pass --force to overwrite it.")
 }
 
 private func makeTemporaryDirectory(_ prefix: String) -> URL {

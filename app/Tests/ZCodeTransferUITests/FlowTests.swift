@@ -233,9 +233,10 @@ struct FlowTests {
             "1 task(s) were running at export time and are exported as idle.",
             "Not carried by this prototype: tool_usage=1 rows of workflow journals and usage records.",
             "3 CLI session(s) have no task row and were not exported.",
-            "2 folders on this Mac share the git remote of /old/beta; add --map to choose one.",
+            "2 session_input row(s) have an id this computer already has for another conversation, and are imported under new ids.",
+            "2 folders on this computer share the git remote of /old/beta; add --map to choose one.",
             "This ZCode has no task_group_members table; 4 row(s) are dropped.",
-            "2 path(s) do not exist on this Mac. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths.",
+            "2 path(s) do not exist on this computer. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths.",
             "meta_json of task sess_t1 is not valid JSON; kept as is.",
             "File not listed in the manifest was ignored: sessions/extra.json",
             "Something no one has worded yet.",
@@ -244,6 +245,7 @@ struct FlowTests {
             "1 task was still running when the file was saved. It comes over as not running.",
             "Usage statistics and workflow logs are not in the file.",
             "3 conversations from the command line have no task in ZCode, and are not in the file.",
+            "2 queued messages in the file have the same id as ones already on this computer. They come over under new ids; nothing here is replaced.",
             "The ZCode on this Mac has no place for 4 entries of the file (“task_group_members”), so they are left out.",
             "The extra details saved with one task are not in their usual form. They are brought over as they are.",
             "Something that is not part of the transfer file was inside it (“extra.json”). It was ignored.",
@@ -252,6 +254,8 @@ struct FlowTests {
         #expect(plainWarnings(["1 path(s) do not exist on this Mac. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths."]).isEmpty)
         let one = plainWarnings(["This ZCode has no task_groups table; 1 row(s) are dropped."])
         #expect(one == ["The ZCode on this Mac has no place for 1 entry of the file (“task_groups”), so it is left out."])
+        let single = plainWarnings(["1 session_input row(s) have an id this computer already has for another conversation, and are imported under new ids."])
+        #expect(single == ["1 queued message in the file has the same id as one already on this computer. It comes over under a new id; nothing here is replaced."])
     }
 
     @Test("Looking in the right folder finds the projects by git remote and by name, and the rest by hand") @MainActor
@@ -363,6 +367,46 @@ struct FlowTests {
             #expect(try sandbox.taskIDs().count == 6)
             let running = try rows(sandbox.tasks, "tasks", "WHERE task_id = 'sess_t3-run'")[0]
             #expect(running["workspace_path"]?.string == sandbox.oldPaths.beta)
+        }
+    }
+
+    @Test("A file whose queued message has the id of one already here is brought over anyway, and says so first") @MainActor
+    func queuedMessageWithTakenID() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            // ZCode numbers the notices of finished background tasks from 1 again on every computer, so this computer has
+            // a `runtime_command_6` of its own.
+            let cliDB = join(sandbox.newHome, "cli", "db", "db.sqlite")
+            do {
+                let mine = try Database(path: cliDB, readOnly: false)
+                defer { mine.close() }
+                try ownConversation(mine, sandbox.newPaths.alpha, ["runtime_command_6"])
+            }
+            for sidecar in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: cliDB + sidecar) }
+            let notices = join(sandbox.root, "notices")
+            try copyTree(join(sandbox.root, "export"), notices)
+            try doctor(notices, "sessions/sess_t3-run.json") { value in
+                var copy = value
+                copy["session_input"] = .array((value["session_input"].array ?? []) + [.object(backgroundNotice("runtime_command_6", "sess_t3-run"))])
+                return copy
+            }
+            let file = URL(fileURLWithPath: join(sandbox.root, "notices.zcodetransfer"))
+            try TransferFile.write(directory: URL(fileURLWithPath: notices), to: file)
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.openTransferFile(file)
+
+            // Said in the review, before anything is written.
+            #expect(model.bringOver.warnings == [
+                "1 queued message in the file has the same id as one already on this computer. It comes over under a new id; nothing here is replaced.",
+            ])
+            await model.skipAllMissing()
+            #expect(model.bringOver.missing.isEmpty)
+            await model.bringOver()
+            #expect(model.bringOver.stage == .done)
+            #expect(model.bringOver.resultTasks == 6)
+            // The notice is here under a new id; this computer's own `runtime_command_6` is still its own.
+            let inputs = try rows(cliDB, "session_input", "ORDER BY session_id").map { "\($0["id"]?.string ?? "") \($0["session_id"]?.string ?? "")" }
+            #expect(inputs == ["runtime_command_6 sess_mine", "i1 sess_t1-main", "runtime_command_6:sess_t3-run sess_t3-run"])
         }
     }
 

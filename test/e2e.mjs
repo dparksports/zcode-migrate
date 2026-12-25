@@ -23,6 +23,8 @@ import { runImport } from "../lib/import.mjs";
 import { createPathMapper, projectIdFromDirectory, workspaceHash } from "../lib/paths.mjs";
 import { locateStores } from "../lib/stores.mjs";
 import { openReadOnly } from "../lib/sqlite.mjs";
+import { plainWarnings } from "../lib/warnings.mjs";
+import { registerAppScenarios } from "./app-scenarios.mjs";
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -55,6 +57,30 @@ function insert(db, table, row) {
   db.prepare(`INSERT INTO ${table} (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(
     ...columns.map((column) => row[column]),
   );
+}
+
+/** A `session_input` row as ZCode writes the notice of a finished background task, under the id of a runtime command. */
+function backgroundNotice(id, sessionId) {
+  return {
+    id,
+    session_id: sessionId,
+    kind: "backgroundNotification",
+    delivery: "queue",
+    payload: JSON.stringify({ text: `notice ${id}` }),
+    admitted_sequence: 1,
+    promoted_sequence: null,
+    promoted_message_id: null,
+    status: "promoted",
+    status_reason: null,
+    time_created: T0,
+    time_updated: T0,
+  };
+}
+
+/** A conversation that is this computer's own, `sess_mine`, with background notices of the given ids. */
+function ownConversation(db, directory, noticeIds) {
+  insert(db, "session", { id: "sess_mine", project_id: "p-mine", slug: "mine", directory, title: "mine", version: APP, time_created: T0, time_updated: T0 });
+  for (const id of noticeIds) insert(db, "session_input", backgroundNotice(id, "sess_mine"));
 }
 
 async function initGitRepo(path, remote) {
@@ -417,6 +443,15 @@ async function freshTarget(options) {
   await rm(dirname(newHome), { recursive: true, force: true });
   newPaths = await seedNewMac(newHome, options);
   newStores = locateStores(newHome);
+}
+
+/** Puts the old computer's project folders back, for a scenario that exports from it again. */
+async function restoreOldComputer() {
+  for (const dir of [oldPaths.alpha, oldPaths.alphaExtra, oldPaths.beta, oldPaths.removedRepo, oldPaths.defaultWorkspace]) {
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+  }
+  await initGitRepo(oldPaths.alpha, ALPHA_REMOTE);
 }
 
 /** A fresh new Mac with the export fully imported into it. */
@@ -827,6 +862,58 @@ test("IMP14b", "a constraint violation inside the transaction rolls everything b
   assert.deepEqual([dump(newStores.tasksIndex), dump(newStores.cliDb)], before);
 });
 
+test("IMP22", "an input whose id this computer already has for a conversation of its own comes in under a new id", async () => {
+  const file = join(root, "imp22");
+  await copyTree(archive.outDir, file);
+  for (const [taskId, id] of [["sess_t1-main", "runtime_command_7"], ["sess_t3-run", "runtime_command_6"]]) {
+    await doctor(file, `sessions/${taskId}.json`, (text) => {
+      const content = JSON.parse(text);
+      (content.session_input ??= []).push(backgroundNotice(id, taskId));
+      return JSON.stringify(content);
+    });
+  }
+
+  await freshTarget();
+  // This computer has a conversation of its own with notices of the same ids, and already a row named as the import
+  // would want to name the second one.
+  const mine = new DatabaseSync(newStores.cliDb);
+  try {
+    ownConversation(mine, newPaths.alpha, ["runtime_command_6", "runtime_command_7", "runtime_command_7:sess_t1-main"]);
+  } finally {
+    mine.close();
+  }
+  const own = rows(newStores.cliDb, "session_input", "WHERE session_id = 'sess_mine' ORDER BY id");
+
+  // Said before anything is written.
+  const plan = (await runImport(importOptions({ archive: file }))).plan;
+  assert.equal(plan.counts.inputsWithNewIds, 2);
+  assert.deepEqual(plan.warnings, ["2 session_input row(s) have an id this computer already has for another conversation, and are imported under new ids."]);
+
+  const imported = await runImport(importOptions({ archive: file, apply: true }));
+  assert.equal(imported.applied, true);
+  assert.deepEqual(
+    rows(newStores.cliDb, "session_input", "ORDER BY session_id, admitted_sequence, id").map((row) => [row.id, row.session_id, row.payload]),
+    [
+      ["runtime_command_6", "sess_mine", '{"text":"notice runtime_command_6"}'],
+      ["runtime_command_7", "sess_mine", '{"text":"notice runtime_command_7"}'],
+      ["runtime_command_7:sess_t1-main", "sess_mine", '{"text":"notice runtime_command_7:sess_t1-main"}'],
+      ["i1", "sess_t1-main", '{"text":"hi"}'],
+      ["runtime_command_7:sess_t1-main:2", "sess_t1-main", '{"text":"notice runtime_command_7"}'],
+      ["runtime_command_6:sess_t3-run", "sess_t3-run", '{"text":"notice runtime_command_6"}'],
+    ],
+  );
+  // What this computer had is as it was.
+  assert.deepEqual(rows(newStores.cliDb, "session_input", "WHERE session_id = 'sess_mine' ORDER BY id"), own);
+  // The same thing in words for the screens.
+  assert.deepEqual(plainWarnings(imported.plan.warnings), [
+    "2 queued messages in the file have the same id as ones already on this computer. They come over under new ids; nothing here is replaced.",
+  ]);
+  // Importing the same file again brings nothing, and names nothing again.
+  const again = await runImport(importOptions({ archive: file, apply: true }));
+  assert.equal(again.plan.writes, 0);
+  assert.equal(again.plan.counts.inputsWithNewIds, 0);
+});
+
 test("IMP19", "a metadata-only export imports tasks without sessions", async () => {
   await freshTarget();
   const { plan } = await runImport(importOptions({ archive: metadataOnlyArchive.outDir, apply: true }));
@@ -925,6 +1012,40 @@ test("CLI06", "a blocked plan, a damaged export and an unknown option exit 1", a
   const unknown = await cli(["frobnicate"]);
   assert.equal(unknown.code, 1);
   assert.match(unknown.stderr, /Unknown command "frobnicate"/);
+});
+
+// ---- ZCode Transfer: what the apps need, and the page ---------------------------------------
+
+registerAppScenarios(test, {
+  root,
+  oldHome,
+  oldPaths,
+  newHome,
+  // Read when a scenario runs: the new computer is rebuilt by the scenarios themselves.
+  get newPaths() {
+    return newPaths;
+  },
+  get newStores() {
+    return newStores;
+  },
+  archive,
+  freshTarget,
+  restoreOldComputer,
+  importOptions,
+  importedTarget,
+  cli,
+  cliImport,
+  copyTree,
+  doctor,
+  insert,
+  DatabaseSync,
+  backgroundNotice,
+  ownConversation,
+  initGitRepo,
+  rows,
+  dump,
+  rejects,
+  ALPHA_REMOTE,
 });
 
 // ---- Runner ---------------------------------------------------------------------------------

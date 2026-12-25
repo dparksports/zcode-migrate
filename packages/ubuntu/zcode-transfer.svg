@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 32 32">
+  <!-- The app's mark: two arrows, as on the Mac app's icon. -->
+  <defs>
+    <linearGradient id="mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4d5cf5"/>
+      <stop offset="1" stop-color="#9e57f0"/>
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="7.4" fill="url(#mark)"/>
+  <path d="M13 8.5 9.5 12l3.5 3.5M9.5 12h13M19 16.5 22.5 20l-3.5 3.5M22.5 20h-13" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

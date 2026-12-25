@@ -39,8 +39,21 @@ public func resolvePath(_ path: String) -> String {
 
 public func expandHome(_ path: String) -> String {
     if path == "~" { return NSHomeDirectory() }
-    if path.hasPrefix("~/") { return join(NSHomeDirectory(), String(path.dropFirst(2))) }
+    if path.hasPrefix("~/") || path.hasPrefix("~\\") { return join(NSHomeDirectory(), String(path.dropFirst(2))) }
     return path
+}
+
+/// A path the way Windows writes it: a drive letter, or a network share (`\\server\share`).
+public func isWindowsPath(_ path: String) -> Bool {
+    path.range(of: #"^(?:[A-Za-z]:|\\\\)"#, options: .regularExpression) != nil
+}
+
+/// Where ZCode keeps its data unless it was moved: `~/.zcode`, or `.zcode` under `ZCODE_DATA_BASE_DIR`.
+public func defaultDataRoot(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    if let base = environment["ZCODE_DATA_BASE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines), !base.isEmpty {
+        return join(expandHome(base), ".zcode")
+    }
+    return join(NSHomeDirectory(), ".zcode")
 }
 
 public func isFile(_ path: String) -> Bool {
@@ -117,6 +130,13 @@ public func compareValues(_ lhs: JSONValue, _ rhs: JSONValue) -> Int {
 /// Longest-prefix path mapper. A mapping matches only on a segment boundary, so `/a/b` never
 /// rewrites `/a/bc`. Mappings are applied once: a target that itself starts with another
 /// source is not rewritten again.
+///
+/// Windows paths (`C:\Users\…`, `\\server\share\…`) are matched the way Windows treats
+/// them: either slash is a separator, and letter case does not matter. What comes after the
+/// mapping keeps its own letter case and takes the slash of the folder it is mapped to, so that
+/// the result is the string ZCode itself writes on the target, whatever system the export came
+/// from. ZCode hashes this string as it is, so two spellings of one folder would be two
+/// workspaces to it.
 public struct PathMapper: Sendable {
     public struct Entry: Sendable, Equatable {
         public let from: String
@@ -130,29 +150,68 @@ public struct PathMapper: Sendable {
         }
     }
 
-    private let entries: [Entry]
+    /// An entry as it is matched: its source folded the way its system folds paths.
+    private struct Rule {
+        let entry: Entry
+        let windows: Bool
+        let key: String
+        /// The slash the target is written with, wherever the export came from.
+        let separator: Character
+
+        init(_ entry: Entry) {
+            self.entry = entry
+            windows = isWindowsPath(entry.from)
+            let slashed = windows ? entry.from.replacingOccurrences(of: "\\", with: "/") : entry.from
+            key = windows ? slashed.lowercased() : slashed
+            separator = isWindowsPath(entry.to) && !entry.to.contains("/") ? "\\" : "/"
+        }
+
+        /// The part of `path` after the source, with `/` for every slash, or nil when the rule does not apply.
+        func rest(after path: String) -> String? {
+            guard isWindowsPath(path) == windows else { return nil }
+            let slashed = windows ? path.replacingOccurrences(of: "\\", with: "/") : path
+            let folded = windows ? slashed.lowercased() : slashed
+            if folded == key { return "" }
+            guard folded.hasPrefix(key + "/") else { return nil }
+            // The rest keeps the letter case it was stored with. Folding case can change a string's
+            // length, for a few characters; only then is the folded rest used.
+            let source = slashed.utf16.count == folded.utf16.count ? slashed : folded
+            return String(decoding: source.utf16.dropFirst(key.utf16.count), as: UTF16.self)
+        }
+    }
+
+    private let rules: [Rule]
 
     public init(_ entries: [Entry]) {
-        self.entries = entries
-            .filter { !$0.from.isEmpty }
-            .map { Entry(from: stripTrailingSlash($0.from), to: stripTrailingSlash($0.to), reason: $0.reason) }
-            .sorted { $0.from.utf16.count > $1.from.utf16.count }
+        rules = stableSort(
+            entries
+                .filter { !$0.from.isEmpty }
+                .map { Entry(from: stripTrailingSeparators($0.from), to: stripTrailingSeparators($0.to), reason: $0.reason) },
+            by: { $0.from.utf16.count > $1.from.utf16.count }
+        ).map(Rule.init)
     }
 
     public func map(_ path: String?) -> String? {
         guard let path, !path.isEmpty else { return path }
-        for entry in entries where path == entry.from || path.hasPrefix(entry.from + "/") {
-            return entry.to + path.dropFirst(entry.from.count)
+        for rule in rules {
+            guard let rest = rule.rest(after: path) else { continue }
+            return rule.entry.to + (rule.separator == "\\" ? rest.replacingOccurrences(of: "/", with: "\\") : rest)
         }
         return path
     }
 
     /// The mapping that applies to `path`, or nil when the path is left unchanged.
     public func rule(for path: String) -> Entry? {
-        entries.first { path == $0.from || path.hasPrefix($0.from + "/") }
+        guard !path.isEmpty else { return nil }
+        return rules.first { $0.rest(after: path) != nil }?.entry
     }
 }
 
-private func stripTrailingSlash(_ path: String) -> String {
-    path.count > 1 ? join(path) : path
+private func stripTrailingSeparators(_ path: String) -> String {
+    guard path.utf16.count > 1 else { return path }
+    var end = path.endIndex
+    while end > path.startIndex, path[path.index(before: end)] == "/" || path[path.index(before: end)] == "\\" {
+        end = path.index(before: end)
+    }
+    return String(path[path.startIndex..<end])
 }
