@@ -1,8 +1,13 @@
 # An export contains your conversations and folder paths. Never commit one.
 zcode-export-*/
+*.zcodetransfer
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+# What the Swift package builds, and the screen renders made to review the app's looks.
+.build/
+app/preview/
 
 node_modules/
 .DS_Store

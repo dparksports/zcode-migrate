@@ -4,6 +4,8 @@ Requested by the user (approved in design review on 2026-12-24): when moving to 
 
 The first version ships as the standalone CLI prototype in this repository (`zcode-migrate export|import`). The specification states product rules; items marked *not covered by the prototype* are outside the first version's acceptance.
 
+A second implementation (approved in design review on 2026-12-25) brings the same rules to people who do not use a command line. The engine is ported to Swift (`app/Sources/ZCodeMigrateCore`), with the scenarios below as its tests and a cross-check against the JavaScript tool, and a native Mac app, **ZCode Transfer**, is built on it. The rules above and below are the app's rules too; what the app adds is described under [The Mac app](#the-mac-app-zcode-transfer).
+
 ## Behavior
 
 ### Entry points and data facts
@@ -60,7 +62,7 @@ zcode-export-<date>/
    - implicit: the old data root maps to the new one (this covers tasks in the default workspace, `workspace/default`);
    - automatic: a project root that is still missing afterwards is mapped to the folder of a project that is already open in ZCode on this machine, exists, and has the same git remote — when exactly one does. With several candidates nothing is mapped and a warning is raised.
    - A project root, task working directory or session directory that still does not exist afterwards is *unresolved*. Unresolved paths block the import by default and are listed one by one in the plan. `--allow-unresolved` lets the import proceed: mapped paths are written as mapped, unmapped ones keep their old value.
-4. **Back up**: when there is something to write, `--apply` first snapshots both databases to `{dataRoot}/import-backups/<timestamp-id>/`. Each file is self-contained (checkpointed on close, no `-wal`/`-shm` left behind), passes `integrity_check`, and is described in a `backup.json` with file hashes and restore steps. With nothing to write, no backup is taken and no transaction is opened.
+4. **Back up**: when there is something to write, `--apply` first snapshots both databases to `{dataRoot}/import-backups/<timestamp-id>/`. Each file is self-contained (settled into rollback-journal mode before it is closed, so that no `-wal`/`-shm` is left behind and it opens read-only anywhere), passes `integrity_check`, and is described in a `backup.json` with file hashes and restore steps. With nothing to write, no backup is taken and no transaction is opened.
 5. **Write in one transaction**: connect to the index database, `ATTACH` the session store, `BEGIN IMMEDIATE`, and proceed in the order below; any failure rolls everything back. Every statement is a plain `INSERT`: whether a row is skipped is decided by the plan from its idempotency key, and a constraint violation always fails the import. Rows are never dropped silently.
    - **hosts**: add the `local` row when it is missing.
    - **projects**: match the remapped roots against the new machine's undeleted local projects. A match is reused and gains the roots it lacks. Otherwise a project is created, positioned at the end, keeping its exported `project_id` unless that id is taken. A project whose name is already used by a project with different folders is imported as `<name> (imported)`; the existing project is not touched (`idx_projects_host_name`).
@@ -116,6 +118,62 @@ any step failing: ROLLBACK, both databases exactly as before the import; the bac
 - Ownership: the export is the only thing that crosses between machines. Both databases are written in a single transaction on the target machine, and the prototype is the only writer (which is why ZCode must be quit).
 - After an import, the task rows are the source of truth for the task list and the CLI session store is the source of truth for conversation content; one transaction keeps the two consistent.
 
+## The Mac app: ZCode Transfer
+
+One window, for someone moving Macs who would rather not open a terminal. It follows the platform's human interface guidelines: system fonts, colours and controls only, so that it follows the person's appearance, accent colour and text size; one question per screen; the way forward on the right and the way back on the left along the bottom of the window; a progress message while work is going on; nothing destructive without a confirmation that says what is lost.
+
+### Transfer file
+
+`ZCode Transfer <yyyy-MM-dd>.zcodetransfer` is the export folder as one zip archive, with a single top-level folder, so that unpacking it by hand gives one folder rather than a scatter of files.
+
+- It is read without extracting anything to disk: each entry is unpacked into memory, and only entries the manifest lists are looked at. Anything else in the archive is ignored and reported.
+- The manifest's size and sha256 checks apply unchanged. An archive that names a path outside itself, or that is not a zip archive, is refused.
+- The Swift command line opens the file as it is. The JavaScript tool reads it after it has been unpacked.
+
+### Saving, on the old Mac
+
+- Reads only. The export runs twice: once to show what there is, and again at the last moment when the file is saved, so that the file holds what ZCode knows right then. Automations are always counted in the preview, so that the person sees that there are some before deciding whether they travel.
+- The screen lists each project with its folders and task count, marks folders that are missing on this Mac, and counts the tasks outside every project. Scheduled automations are included by choice; they travel switched off.
+- The file goes where a save panel points; a folder that does not exist yet is created. A file that fails to be written is removed again.
+- On a Mac where ZCode has never run, the screen says so instead of failing.
+- What the engine reports is shown in words that need no command line. Advice about command-line options is not shown: the screens deal with those cases by showing the folders and asking what to do. A report the app has no words for is shown as it is, so that nothing is kept from the person.
+
+### Bringing over, on the new Mac
+
+- A file is opened chosen, dropped on the window, or double-clicked in Finder. The engine's planning step runs, which writes nothing.
+- The screen shows, for each project, where each folder is on this Mac and how it was found (same git remote, same folder name, pointed at by hand, inside ZCode's own folder, or the same place as before), and whether the project is added to one already on this Mac or arrives under another name. Tasks outside every project are listed apart, with their folders. A task's own folder is listed when it is not its project's and it is missing, or somewhere else on this Mac than it was on the old one.
+- Also shown: tasks already on this Mac (left alone), tasks deleted for good on this Mac (they do not come back), and automations that arrive switched off.
+- A file with nothing new in it is recognised as such: ZCode stays open and nothing is run.
+
+### Finding folders
+
+- A folder that is not on this Mac is listed with two ways out: point at the folder it became, or point once at the folder that holds the projects on this Mac, and the app searches it for every missing folder at once.
+- The search matches by git remote first, then by folder name. A name is accepted when the missing folders do not share it, and exactly one folder of that name is in range, or exactly one of them is a repository. It never uses one local folder for two exported folders, it skips hidden folders and folders that hold dependencies or build output, and it is bounded: depth 5, 50,000 folders, 8 seconds.
+- A folder nobody can find can be left out, which is `--allow-unresolved` for that path alone. The row says so, and offers to look again.
+- "Bring over" stays disabled while a folder is missing and has been neither found nor left out.
+
+### Writing, and undoing
+
+- ZCode is asked to quit first, with a confirmation when it is running. If it will not quit, nothing happens. The import is then the engine's `--apply`, and ZCode is opened again if it was open.
+- Each import's backup is listed on the first screen as "Brought over earlier" and can be put back. The confirmation says that anything done in ZCode since that import is lost as well. A backup that has been put back records `restoredAt` in its `backup.json` and is not offered again.
+- If a folder that was there a moment ago is gone when the import runs, the engine holds back rather than writes half a plan; the screen returns to the list and says that nothing was brought over.
+
+### Reading a database ZCode has quit
+
+The app reads ZCode's databases while ZCode is open, to save, and after ZCode has quit, to plan and to write.
+
+- Both databases are in WAL mode. A WAL database whose owner has quit, and which ZCode's bundled SQLite has left without its `-wal` and `-shm` files, cannot be opened read-only by Apple's system SQLite: it answers "unable to open database file" (`SQLITE_CANTOPEN`).
+- The engine makes one probing read when it opens a database read-only. When that read fails in exactly this way, it opens the file as immutable (`file:…?immutable=1`). That is safe here because nothing has the file open: the failure itself shows that there is no live owner. Reading still creates nothing beside the file, and the file is left as it was.
+- A second database attached to the connection (the session store, during an import) is opened under the same kind of name.
+
+### Desktop and data root
+
+- Everything the app needs from the desktop goes through one protocol: save and open panels, Finder, whether ZCode is running, asking it to quit, opening it, and the lock files that show it is open. The tests and the screen renders supply their own stand-in, so that neither touches a real ZCode data root, quits anything or opens a window.
+- The data root is `~/.zcode`, or the folder named in the app's defaults (`zcodeDataRoot`), for a Mac whose data folder was moved in ZCode's settings.
+- A copy of what is being saved passes through a private folder in the temp directory, and nowhere else. It is removed the moment the transfer file has been written (or has failed to be), the folder goes away with the app, and folders left behind by a run that could not end cleanly are removed when the app next starts.
+- Heavy work runs away from the main thread; the window stays responsive and says what is going on.
+- The app is signed ad hoc when built from source. A Developer ID signature and notarization need Xcode's `notarytool` and an Apple Developer account.
+
 ## Architecture
 
 The prototype: this repository, no dependencies, Node 24's built-in `node:sqlite`. When no `node` is on the PATH it uses the Node runtime bundled with the ZCode desktop app.
@@ -130,6 +188,18 @@ The prototype: this repository, no dependencies, Node 24's built-in `node:sqlite
 | `lib/export.mjs`, `lib/import.mjs` | Selection and normalization; planning and transactional writing |
 | `test/e2e.mjs` | End-to-end scenarios (see Tests) |
 | `ci.sh` | The CI pipeline, run locally before a release |
+
+The second implementation is the Swift package under `app/`, built with the Command Line Tools (Swift 5.10 tools, macOS 13, Apple's system SQLite; no third-party package). The JavaScript tool remains the reference: the Swift engine must do what it does, which `app/Scripts/cross-check.sh` checks.
+
+| Module | Responsibility |
+| --- | --- |
+| `app/Sources/ZCodeMigrateCore/` | The engine: the same export, import, archive and path rules; `TransferFile` (the zip container); `ProjectLocator` (the search for folders on the new Mac); backup listing and restore; the read-only open with its immutable fallback; `CommandLineTool` (the command line, callable in a process so that it can be tested) |
+| `app/Sources/zcode-migrate/` | The Swift command line executable: the same commands, options and printed reports as `./run.sh` |
+| `app/Sources/ZCodeTransferUI/` | The app apart from its bundle: `TransferModel` (the flow behind the screens, independent of any window), the `Platform` protocol and `MacPlatform`, the screens |
+| `app/Sources/ZCodeTransfer/` | The app bundle's entry point |
+| `app/Sources/TestWorld/` | The seeded pair of "Macs", the counterpart of the world `test/e2e.mjs` builds |
+| `app/Sources/Snapshots/` | Drives the model through every screen and draws each one to an image, light and dark |
+| `app/Tests/` | The engine's scenarios and the app's flows |
 
 Where it would integrate into ZCode (follow-up, not implemented):
 
@@ -186,3 +256,16 @@ Command line:
 - CLI04: the plan shows every project and where its folder goes.
 - CLI05: `import --apply` reports what it imported; a repeat reports that there is nothing to write.
 - CLI06: a blocked plan, a damaged export and an unknown command exit 1.
+
+### The Swift engine and the app
+
+`swift test` in `app/` runs the scenarios above against the Swift engine, on the same seeded pair of Macs rebuilt in Swift, plus:
+
+- CLI00: the built executable runs, and exits with the code the tool reports.
+- Git remote: a repository's `config` file is read the way git reads it, and a repository with an origin reports its URL.
+- Finding folders: folders are matched by git remote, then by a unique name; ambiguity is left alone; one local folder is never used for two; the search has bounds.
+- A database ZCode has quit: a WAL database with no side files beside it is read, and nothing is created beside it; a read-only connection still refuses to write; a file that is not a database is reported as that, not as missing.
+
+The app's flows run end to end against a sandbox, with a stand-in for the desktop: saving writes one file that opens again as a whole export; without automations, the file has none; a Mac where ZCode never ran is told so; opening a file shows what will happen and where each folder is; looking in the right folder finds the projects by git remote, by name, and the rest by hand; bringing everything over closes ZCode, writes, opens ZCode again and can be undone, after which nothing is left to undo; folders nobody can find can be left out, and the tasks keep their old paths; a file with nothing new takes no backup and leaves ZCode open; a file that is not a transfer file is refused in plain words; if ZCode will not quit, nothing is written; every report of the engine is said in plain words or left to the screens.
+
+`app/Scripts/cross-check.sh` seeds one pair of Macs with the JavaScript suite, exports the old Mac with both tools, and imports each tool's export with each tool. Every exported file must be byte-identical, and so must the printed report; every resulting database must be the same row for row, and so must the printed report and the files written into the backup folder. Time stamps taken while the tools run, the folders they write into, and the revision ids ZCode's own trigger mints are masked first.

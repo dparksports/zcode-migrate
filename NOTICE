@@ -16,8 +16,9 @@ licensed under the Apache License, Version 2.0. They were captured with
 `sqlite3 <database> -readonly .schema` from ZCode 0.18.4 and contain no data.
 
 lib/paths.mjs
+app/Sources/ZCodeMigrateCore/PathRules.swift
 
-Re-implements three small path-derived identifier functions that originate in
+Re-implement three small path-derived identifier functions that originate in
 ZCode (resolveWorkspaceKey, projectIdFromDirectory, getWorkspaceHash), which are
 likewise Copyright 2026 Z.AI Co., Ltd and licensed under the Apache License,
-Version 2.0.
+Version 2.0. The Swift file is the same three functions as lib/paths.mjs.

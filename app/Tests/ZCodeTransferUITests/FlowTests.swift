@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 Dan Park <dpark.sports@gmail.com>
+
+// The flows behind the app's screens, driven end to end against a sandbox: a fake "desktop"
+// stands in for the save and open panels, Finder and ZCode itself, so nothing here touches the
+// person's real ZCode data, quits anything or opens a window.
+
+import Foundation
+import Testing
+import ZCodeMigrateCore
+import TestWorld
+@testable import ZCodeTransferUI
+
+/// The desktop as far as the flows are concerned, with canned answers.
+@MainActor
+private final class FakeDesktop: Platform {
+    var dataRoot: String
+    var saveLocation: URL?
+    var transferFile: URL?
+    var folderAnswers: [URL] = []
+    var revealed: [URL] = []
+    var running = false
+    /// Set to make ZCode refuse to quit.
+    var refusesToQuit = false
+    var quitCalls = 0
+    var openCalls = 0
+
+    init(dataRoot: String) {
+        self.dataRoot = dataRoot
+    }
+
+    func chooseSaveLocation(suggestedName: String) async -> URL? { saveLocation }
+    func chooseTransferFile() async -> URL? { transferFile }
+    func chooseFolder(message: String) async -> URL? { folderAnswers.isEmpty ? nil : folderAnswers.removeFirst() }
+    func revealInFinder(_ url: URL) { revealed.append(url) }
+    func isZCodeRunning() -> Bool { running }
+    /// The sandbox has no lock files; the real ZCode on the machine running the tests is irrelevant here.
+    func runningMarkers() -> [String] { [] }
+    func quitZCode() async -> Bool {
+        quitCalls += 1
+        if refusesToQuit { return false }
+        running = false
+        return true
+    }
+    @discardableResult func openZCode() -> Bool {
+        openCalls += 1
+        return true
+    }
+}
+
+/// A private pair of Macs for the app tests, apart from the one the engine scenarios rebuild.
+@MainActor
+private final class AppSandbox {
+    let root: String
+    let oldHome: String
+    let newHome: String
+    let oldPaths: OldPaths
+    let newPaths: NewPaths
+    let transferFile: URL
+    let desktop: FakeDesktop
+
+    init() throws {
+        root = join(NSTemporaryDirectory(), "zcode-transfer-app-\(UUID().uuidString.prefix(6))")
+        oldHome = join(root, "old", ".zcode")
+        newHome = join(root, "new", ".zcode")
+        oldPaths = try seedOldMac(oldHome)
+        // What the app's save screen produces: an export folded into one transfer file.
+        let export = try runExport(ExportOptions(zcodeHome: oldHome, out: URL(fileURLWithPath: join(root, "export")), includeAutomations: true))
+        transferFile = URL(fileURLWithPath: join(root, "ZCode Transfer 2026-12-24.zcodetransfer"))
+        try TransferFile.write(directory: export.outDir, to: transferFile)
+        newPaths = try seedNewMac(newHome)
+        // As ZCode's own SQLite leaves them after it quits: one file each, no -wal and no -shm.
+        for database in [join(newHome, "v2", "tasks-index.sqlite"), join(newHome, "cli", "db", "db.sqlite")] {
+            for sidecar in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: database + sidecar) }
+        }
+        desktop = FakeDesktop(dataRoot: newHome)
+        desktop.transferFile = transferFile
+    }
+
+    /// The old Mac's folders are gone, as they would be on another computer.
+    func retireOldMac() throws {
+        for directory in oldPaths.all { try FileManager.default.removeItem(atPath: directory) }
+    }
+
+    var tasks: String { join(newHome, "v2", "tasks-index.sqlite") }
+    func taskIDs() throws -> [String] { try rows(tasks, "tasks").map { $0["task_id"]?.string ?? "" }.sorted() }
+    func backups() -> [ImportBackup] { listBackups(Stores(dataRoot: newHome)) }
+}
+
+@Suite("The app's flows", .serialized)
+struct FlowTests {
+    @MainActor
+    private func withSandbox(_ body: (AppSandbox) async throws -> Void) async throws {
+        let sandbox = try AppSandbox()
+        defer { try? FileManager.default.removeItem(atPath: sandbox.root) }
+        try await body(sandbox)
+    }
+
+    // ---- Saving --------------------------------------------------------------------------------
+
+    @Test("Saving reads what there is, then writes one file that opens again") @MainActor
+    func saving() async throws {
+        try await withSandbox { sandbox in
+            let old = FakeDesktop(dataRoot: sandbox.oldHome)
+            let model = TransferModel(platform: old)
+            await model.startSaving()
+            #expect(model.screen == .save)
+            #expect(model.save.stage == .ready)
+            let summary = try #require(model.save.summary)
+            #expect(summary.projects.map(\.name) == ["alpha", "beta"])
+            #expect(summary.projects.map(\.taskCount) == [3, 1])
+            #expect(summary.totalTasks == 7)
+            #expect(summary.uncategorizedTasks == 3)
+            #expect(summary.automations == 1)
+
+            old.saveLocation = URL(fileURLWithPath: join(sandbox.root, "out", "Transfer.zcodetransfer"))
+            await model.saveFile()
+            #expect(model.save.stage == .saved, "\(model.problem.map { "\($0.title) \($0.text)" } ?? "no problem recorded")")
+            #expect(model.save.savedFile == old.saveLocation)
+            // The file is a whole export: the engine, and so the other tool, can read it.
+            let archive = try openArchive(at: old.saveLocation!)
+            #expect(archive.listFiles().count == 9)
+            #expect(try archive.readJson("tasks.json")["tasks"].objects.count == 7)
+            #expect(try JSON.parse(archive.readBytes("automations.json")).object?["automations"]?.objects.count == 1)
+        }
+    }
+
+    @Test("Without automations, the saved file has none") @MainActor
+    func savingWithoutAutomations() async throws {
+        try await withSandbox { sandbox in
+            let old = FakeDesktop(dataRoot: sandbox.oldHome)
+            old.saveLocation = URL(fileURLWithPath: join(sandbox.root, "out", "Transfer.zcodetransfer"))
+            let model = TransferModel(platform: old)
+            await model.startSaving()
+            await model.setIncludeAutomations(false)
+            await model.saveFile()
+            #expect(model.save.stage == .saved)
+            let files = try openArchive(at: old.saveLocation!).listFiles()
+            #expect(files.count == 8)
+        }
+    }
+
+    @Test("A copy of what is saved is in the temp folder only while it is being saved") @MainActor
+    func noCopiesLeftBehind() async throws {
+        try await withSandbox { sandbox in
+            let temporary = FileManager.default.temporaryDirectory.path
+            func workFolders() throws -> [String] {
+                try FileManager.default.contentsOfDirectory(atPath: temporary).filter { $0.hasPrefix("zcode-transfer-work-") }.sorted()
+            }
+            let before = try workFolders()
+
+            let old = FakeDesktop(dataRoot: sandbox.oldHome)
+            old.saveLocation = URL(fileURLWithPath: join(sandbox.root, "out", "Transfer.zcodetransfer"))
+            let model = TransferModel(platform: old)
+            await model.startSaving()
+            await model.saveFile()
+            #expect(model.save.stage == .saved)
+            // Both exports ran through the work folder; what they left in it is nothing.
+            let after = try workFolders()
+            #expect(after.count == before.count + 1)
+            for folder in Set(after).subtracting(before) {
+                #expect(try FileManager.default.contentsOfDirectory(atPath: join(temporary, folder)).isEmpty)
+            }
+            model.discardWorkFolder()
+            #expect(try workFolders() == before)
+
+            // A run that could not end cleanly leaves a folder behind; the next run removes it.
+            let stale = join(temporary, "zcode-transfer-work-stale")
+            try FileManager.default.createDirectory(atPath: stale, withIntermediateDirectories: true)
+            try Data("a copy of a conversation".utf8).write(to: URL(fileURLWithPath: join(stale, "sessions")))
+            TransferModel.removeAbandonedWorkFolders()
+            #expect(try workFolders() == before)
+        }
+    }
+
+    @Test("On a Mac where ZCode has never run, saving says so instead of failing") @MainActor
+    func savingBeforeZCodeRan() async throws {
+        try await withSandbox { sandbox in
+            let empty = join(sandbox.root, "empty", ".zcode")
+            let model = TransferModel(platform: FakeDesktop(dataRoot: empty))
+            await model.startSaving()
+            #expect(model.save.stage == .failed)
+            #expect(model.problem?.title == "ZCode hasn’t been set up on this Mac yet.")
+        }
+    }
+
+    // ---- Bringing over -------------------------------------------------------------------------
+
+    @Test("Opening a file shows what will happen, and where each folder is") @MainActor
+    func reviewing() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.startBringingOver()
+            #expect(model.bringOver.stage == .choosing)
+            #expect(model.bringOver.backups.isEmpty)
+
+            await model.openTransferFile(sandbox.transferFile)
+            let flow = model.bringOver
+            #expect(flow.stage == .reviewing)
+            #expect(flow.projects.map(\.name) == ["alpha", "beta"])
+            #expect(flow.projects.map(\.taskCount) == [3, 1])
+            #expect(flow.looseTaskCount == 3)
+            #expect(flow.sourceVersion == APP)
+            #expect(flow.automations == 1)
+            // alpha's own folder is recognised without help: this Mac already has a repository
+            // with the same git remote, which is where the project here lives.
+            #expect(flow.projects[0].folders.map { $0.found } == [true, false])
+            #expect(flow.projects[0].folders.first?.how == "same git remote")
+            #expect(flow.projects[0].joinsExisting == "alpha")
+            // Still to find: alpha's second folder, beta, and a task outside every project.
+            #expect(flow.missing.map(\.original) == [sandbox.oldPaths.alphaExtra, sandbox.oldPaths.beta, sandbox.oldPaths.removedRepo],
+                    "\(flow.projects.map { "\($0.name): \($0.folders.map { "\($0.original) → \($0.mapped)" })" }) · loose: \(flow.looseFolders.map(\.original))")
+            // Tasks outside every project: one works in ZCode’s own workspace, which is inside the
+            // data folder that comes over by itself; the other’s folder is gone.
+            #expect(flow.looseFolders.map { "\($0.original) → \($0.found) · \($0.how ?? "")" } == [
+                "\(join(sandbox.oldHome, "workspace", "default")) → true · inside ZCode’s own folder",
+                "\(sandbox.oldPaths.removedRepo) → false · ",
+            ])
+            // The engine's only report here is advice about a command-line option. The list above
+            // already shows the folders, with a way to find each.
+            #expect(flow.warnings.isEmpty)
+            // Nothing has been written by looking.
+            #expect(try sandbox.taskIDs().isEmpty)
+            #expect(sandbox.backups().isEmpty)
+        }
+    }
+
+    @Test("Every report of the engine is said in plain words, or left to the screens") @MainActor
+    func plainWords() {
+        let reports = [
+            "2 task(s) belonged to removed or remote projects and are exported as uncategorized.",
+            "1 task(s) were running at export time and are exported as idle.",
+            "Not carried by this prototype: tool_usage=1 rows of workflow journals and usage records.",
+            "3 CLI session(s) have no task row and were not exported.",
+            "2 folders on this Mac share the git remote of /old/beta; add --map to choose one.",
+            "This ZCode has no task_group_members table; 4 row(s) are dropped.",
+            "2 path(s) do not exist on this Mac. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths.",
+            "meta_json of task sess_t1 is not valid JSON; kept as is.",
+            "File not listed in the manifest was ignored: sessions/extra.json",
+            "Something no one has worded yet.",
+        ]
+        #expect(plainWarnings(reports) == [
+            "1 task was still running when the file was saved. It comes over as not running.",
+            "Usage statistics and workflow logs are not in the file.",
+            "3 conversations from the command line have no task in ZCode, and are not in the file.",
+            "The ZCode on this Mac has no place for 4 entries of the file (“task_group_members”), so they are left out.",
+            "The extra details saved with one task are not in their usual form. They are brought over as they are.",
+            "Something that is not part of the transfer file was inside it (“extra.json”). It was ignored.",
+            "Something no one has worded yet.",
+        ])
+        #expect(plainWarnings(["1 path(s) do not exist on this Mac. Add --map OLD=NEW for each, or pass --allow-unresolved to keep the old paths."]).isEmpty)
+        let one = plainWarnings(["This ZCode has no task_groups table; 1 row(s) are dropped."])
+        #expect(one == ["The ZCode on this Mac has no place for 1 entry of the file (“task_groups”), so it is left out."])
+    }
+
+    @Test("Looking in the right folder finds the projects by git remote and by name, and the rest by hand") @MainActor
+    func findingFolders() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.openTransferFile(sandbox.transferFile)
+
+            // The person points at their home folder on the new Mac.
+            sandbox.desktop.folderAnswers = [URL(fileURLWithPath: (sandbox.newHome as NSString).deletingLastPathComponent)]
+            await model.lookForFolders()
+            let alpha = model.bringOver.projects[0]
+            #expect(alpha.joinsExisting == "alpha", "found by its git remote, so the tasks join the project already here")
+            let allFound = alpha.folders.allSatisfy(\.found)
+            #expect(allFound)
+            #expect(alpha.folders.map { $0.how ?? "" } == ["same git remote", "same folder name"])
+            // The removed project's folder is found too, and the row says where it went; beta has
+            // a different name on this Mac.
+            #expect(model.bringOver.missing.map(\.original) == [sandbox.oldPaths.beta])
+            #expect(model.bringOver.looseFolders.map { "\($0.mapped) · \($0.how ?? "")" } == [
+                "\(join(sandbox.newHome, "workspace", "default")) · inside ZCode’s own folder",
+                "\(sandbox.newPaths.removedRepo) · same folder name",
+            ])
+
+            // One folder, chosen by hand.
+            let beta2 = URL(fileURLWithPath: sandbox.newPaths.beta2)
+            try FileManager.default.createDirectory(at: beta2, withIntermediateDirectories: true)
+            sandbox.desktop.folderAnswers = [beta2]
+            await model.chooseFolder(for: model.bringOver.projects[1].folders[0])
+            let beta = model.bringOver.projects[1]
+            #expect(beta.folders.map { $0.mapped } == [sandbox.newPaths.beta2])
+            #expect(beta.folders.first?.how == "you chose it")
+            #expect(beta.arrivesAs == "beta (imported)", "the name beta is taken by a project already here")
+            #expect(model.bringOver.missing.isEmpty)
+        }
+    }
+
+    @Test("Bringing everything over closes ZCode, writes, opens ZCode again, and can be undone") @MainActor
+    func bringingOverAndUndo() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let desktop = sandbox.desktop
+            let model = TransferModel(platform: desktop)
+            await model.openTransferFile(sandbox.transferFile)
+
+            // Looking further, then going ahead.
+            desktop.folderAnswers = [URL(fileURLWithPath: (sandbox.newHome as NSString).deletingLastPathComponent)]
+            await model.lookForFolders()
+            #expect(model.bringOver.missing.count == 1)
+            desktop.running = true
+            desktop.folderAnswers = [URL(fileURLWithPath: sandbox.newPaths.betaExisting)]
+            await model.chooseFolder(for: model.bringOver.projects[1].folders[0])
+            #expect(model.zcodeRunning)
+
+            await model.bringOver()
+            #expect(desktop.quitCalls == 1)
+            #expect(desktop.openCalls == 1)
+            #expect(model.bringOver.stage == .done)
+            #expect(model.bringOver.resultTasks == 6)
+            #expect(model.bringOver.resultProjects == 2)
+            #expect(model.problem == nil, "\(model.problem.map { "\($0.title) \($0.text)" } ?? "")")
+            #expect(try sandbox.taskIDs() == ["sess_t1-main", "sess_t11-h0", "sess_t3-run", "sess_t4-wt", "sess_t5-def", "sess_t6-rm"])
+            // Both projects were already here by name and folder, so both grew.
+            #expect(model.bringOver.projects[1].joinsExisting == "beta")
+            let backup = try #require(model.bringOver.importBackup)
+            #expect(model.bringOver.backups.map(\.dir) == [backup.dir])
+            #expect(FileManager.default.fileExists(atPath: join(backup.dir, "tasks-index.sqlite")))
+
+            // Undone: ZCode is back to how it was before.
+            desktop.running = true
+            await model.undo(backup)
+            #expect(model.problem == nil)
+            #expect(desktop.quitCalls == 2)
+            #expect(desktop.openCalls == 2)
+            #expect(try sandbox.taskIDs().isEmpty)
+            #expect(try rows(sandbox.tasks, "projects").count == 2)
+            #expect(model.bringOver.stage == .choosing)
+            #expect(model.bringOver.undoNote?.hasPrefix("Undone.") == true)
+            // An import that was put back is nothing left to undo, now or after the app is opened again.
+            #expect(model.bringOver.backups.isEmpty)
+            #expect(sandbox.backups().first?.restoredAt != nil)
+        }
+    }
+
+    @Test("Folders nobody can find can be left out, and the tasks keep their old paths") @MainActor
+    func skippingFolders() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.openTransferFile(sandbox.transferFile)
+
+            // Nothing happens while a folder is missing.
+            await model.bringOver()
+            #expect(model.bringOver.stage == .reviewing)
+            #expect(try sandbox.taskIDs().isEmpty)
+
+            let beta = model.bringOver.projects[1].folders[0]
+            await model.skip(beta)
+            #expect(model.bringOver.projects[1].folders[0].skipped)
+            #expect(!model.bringOver.missing.contains { $0.original == beta.original })
+            await model.unskip(model.bringOver.projects[1].folders[0])
+            #expect(model.bringOver.missing.count == 3, "\(model.bringOver.missing.map(\.original))")
+
+            await model.skipAllMissing()
+            #expect(model.bringOver.missing.isEmpty)
+            await model.bringOver()
+            #expect(model.bringOver.stage == .done)
+            #expect(try sandbox.taskIDs().count == 6)
+            let running = try rows(sandbox.tasks, "tasks", "WHERE task_id = 'sess_t3-run'")[0]
+            #expect(running["workspace_path"]?.string == sandbox.oldPaths.beta)
+        }
+    }
+
+    @Test("A file with nothing new is recognised, and takes no backup") @MainActor
+    func nothingToDo() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.openTransferFile(sandbox.transferFile)
+            await model.skipAllMissing()
+            await model.bringOver()
+            #expect(sandbox.backups().count == 1)
+
+            await model.startAnotherFile()
+            await model.openTransferFile(sandbox.transferFile)
+            #expect(model.bringOver.nothingToDo)
+            // ZCode is open, and is left alone: there is nothing to write.
+            sandbox.desktop.running = true
+            await model.refreshBackups()
+            await model.bringOver()
+            #expect(model.bringOver.stage == .done)
+            #expect(model.bringOver.nothingToDo)
+            #expect(model.bringOver.importBackup == nil)
+            #expect(sandbox.desktop.quitCalls == 0)
+            #expect(model.problem == nil)
+            #expect(sandbox.backups().count == 1)
+        }
+    }
+
+    @Test("A file that isn't a transfer file is refused in plain words, and nothing changes") @MainActor
+    func damagedFile() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            let damaged = URL(fileURLWithPath: join(sandbox.root, "broken.zcodetransfer"))
+            try Data("not a transfer file".utf8).write(to: damaged)
+            await model.openTransferFile(damaged)
+            #expect(model.screen == .bringOver)
+            #expect(model.bringOver.stage == .choosing)
+            #expect(model.problem?.text.contains("transfer file") == true)
+            #expect(try sandbox.taskIDs().isEmpty)
+
+        }
+    }
+
+    @Test("If ZCode will not quit, nothing is written") @MainActor
+    func zcodeStaysOpen() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let desktop = sandbox.desktop
+            let model = TransferModel(platform: desktop)
+            await model.openTransferFile(sandbox.transferFile)
+            await model.skipAllMissing()
+            desktop.running = true
+            desktop.refusesToQuit = true
+            await model.refreshBackups()
+            await model.bringOver()
+            #expect(model.bringOver.stage == .reviewing)
+            #expect(model.problem?.title == "ZCode is still open.")
+            #expect(desktop.openCalls == 0)
+            #expect(try sandbox.taskIDs().isEmpty)
+            #expect(sandbox.backups().isEmpty)
+        }
+    }
+}
