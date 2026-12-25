@@ -1,0 +1,23 @@
+zcode-migrate
+Copyright 2026 Dan Park
+
+This product includes software developed by Dan Park.
+
+-------------------------------------------------------------------------------
+Third-party material
+-------------------------------------------------------------------------------
+
+test/fixtures/schema/tasks-index.sql
+test/fixtures/schema/cli-db.sql
+
+Table, index and trigger definitions of ZCode
+(https://github.com/zai-org/ZCode), Copyright 2026 Z.AI Co., Ltd,
+licensed under the Apache License, Version 2.0. They were captured with
+`sqlite3 <database> -readonly .schema` from ZCode 0.18.4 and contain no data.
+
+lib/paths.mjs
+
+Re-implements three small path-derived identifier functions that originate in
+ZCode (resolveWorkspaceKey, projectIdFromDirectory, getWorkspaceHash), which are
+likewise Copyright 2026 Z.AI Co., Ltd and licensed under the Apache License,
+Version 2.0.

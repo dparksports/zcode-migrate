@@ -1,0 +1,24 @@
+{
+  "name": "zcode-migrate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Export ZCode projects, tasks and their conversations to a portable folder, and import them on another Mac.",
+  "license": "Apache-2.0",
+  "author": "Dan Park <dpark.sports@gmail.com>",
+  "homepage": "https://github.com/dparksports/zcode-migrate#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dparksports/zcode-migrate.git"
+  },
+  "bugs": "https://github.com/dparksports/zcode-migrate/issues",
+  "keywords": ["zcode", "migration", "backup", "export", "import"],
+  "type": "module",
+  "engines": {
+    "node": ">=24.10"
+  },
+  "scripts": {
+    "migrate": "node bin/zcode-migrate.mjs",
+    "test": "node test/e2e.mjs",
+    "ci": "sh ci.sh"
+  }
+}
