@@ -47,14 +47,18 @@ For whoever is moving Macs and would rather not see a command line. One window, 
 
 The transfer file is the export of the command line, zipped into one file. The Swift command line reads it as it is; for `./run.sh`, unpack it first (double-click it in Finder).
 
+The easiest way to get the app is the DMG on the [releases page](https://github.com/dparksports/zcode-migrate/releases): open it and drag ZCode Transfer to Applications. It is built for Apple Silicon and signed ad hoc, so macOS asks for permission on first launch: right-click the app and choose Open, or allow it under System Settings → Privacy & Security.
+
+Or build it yourself from source:
+
 ```sh
 app/Scripts/build-app.sh            # → app/.build/ZCode Transfer.app
 app/Scripts/build-app.sh --open     # the same, then opens it
 ```
 
-The app finds ZCode's data in `~/.zcode`, or where ZCode keeps it on a Mac whose data folder was moved (the setting is read from the app's own defaults, `defaults write com.dparksports.ZCodeTransfer zcodeDataRoot "<folder>/.zcode"`).
+Built this way, the app is signed ad hoc too. It runs on the Mac that built it. On another Mac, macOS refuses to open an app from an unidentified developer until it is allowed once, under System Settings → Privacy & Security. See [Limitations](#limitations).
 
-Built this way, the app is signed ad hoc. It runs on the Mac that built it. On another Mac, macOS refuses to open an app from an unidentified developer until it is allowed once, under System Settings → Privacy & Security. See [Limitations](#limitations).
+The app finds ZCode's data in `~/.zcode`, or where ZCode keeps it on a Mac whose data folder was moved (the setting is read from the app's own defaults, `defaults write com.dparksports.ZCodeTransfer zcodeDataRoot "<folder>/.zcode"`).
 
 The pictures in this README are drawn, not screenshotted: `app/Scripts/snapshots.sh` renders the screens, and `swift app/Scripts/make-infographic.swift app/preview docs` composes them with the same system font and colours the app uses, in light and dark.
 

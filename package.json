@@ -1,6 +1,6 @@
 {
   "name": "zcode-migrate",
-  "version": "2026.12.25",
+  "version": "2026.12.25.1",
   "private": true,
   "description": "Export ZCode projects, tasks and their conversations to a portable folder, and import them on another Mac.",
   "license": "Apache-2.0",
