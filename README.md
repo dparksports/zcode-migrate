@@ -2,6 +2,11 @@
 
 Export ZCode **projects, their tasks and the conversations behind them** to a portable folder, and import them on another Mac.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/zcode-transfer-dark.png">
+  <img src="docs/zcode-transfer-light.png" alt="ZCode Transfer: the welcome screen, the save screen and the bring-over review, in light and dark">
+</picture>
+
 Two front ends, one specification ([SPEC.md](SPEC.md)):
 
 - **The command line**, `./run.sh export|import`: the reference implementation, in JavaScript with no dependencies.
@@ -31,6 +36,11 @@ Scenario ids in `test/e2e.mjs` (EXP…, IMP…, CLI…) match the spec's accepta
 
 For whoever is moving Macs and would rather not see a command line. One window, one question at a time.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.png">
+  <img src="docs/how-it-works-light.png" alt="The old Mac saves one transfer file; it moves by AirDrop, USB stick or shared disk; the new Mac opens it and everything lands in ZCode">
+</picture>
+
 **On the old Mac**, choose *Save a transfer file*. The window lists every project with its folders and tasks, marks folders that are missing, and saves everything as one file, `ZCode Transfer <date>.zcodetransfer`, wherever you choose. ZCode can stay open. Move the file with AirDrop, a USB stick or a shared disk.
 
 **On the new Mac**, open the file: double-click it, drag it onto the window, or choose it. The window shows what will come over and where each folder will be on this Mac. A folder it cannot find can be pointed at by hand, or found for you: point at the folder that holds your projects, and the rest are matched by git remote, then by folder name. Choose *Bring over*. ZCode is closed while its data changes and opened again afterwards. Every import can be undone from the same window; the window warns first that an undo also discards whatever was done in ZCode since.
@@ -45,6 +55,8 @@ app/Scripts/build-app.sh --open     # the same, then opens it
 The app finds ZCode's data in `~/.zcode`, or where ZCode keeps it on a Mac whose data folder was moved (the setting is read from the app's own defaults, `defaults write com.dparksports.ZCodeTransfer zcodeDataRoot "<folder>/.zcode"`).
 
 Built this way, the app is signed ad hoc. It runs on the Mac that built it. On another Mac, macOS refuses to open an app from an unidentified developer until it is allowed once, under System Settings → Privacy & Security. See [Limitations](#limitations).
+
+The pictures in this README are drawn, not screenshotted: `app/Scripts/snapshots.sh` renders the screens, and `swift app/Scripts/make-infographic.swift app/preview docs` composes them with the same system font and colours the app uses, in light and dark.
 
 ## Walkthrough: an old Mac with several ZCode projects
 
@@ -251,6 +263,7 @@ app/Sources/Snapshots/            draws every screen to images, for review witho
 app/Scripts/build-app.sh          builds and signs ZCode Transfer.app
 app/Scripts/cross-check.sh        both tools on the same data; they must agree
 app/Scripts/snapshots.sh          renders the screens to app/preview/
+app/Scripts/make-infographic.swift  draws the README's pictures from those renders into docs/
 ci.sh                   the CI pipeline
 ```
 
