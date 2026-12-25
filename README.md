@@ -2,11 +2,10 @@
 
 Export ZCode **projects, their tasks and the conversations behind them** to a portable folder, and import them on another Mac.
 
-<!-- The repository is private: raw.githubusercontent URLs cannot serve it, so the pictures are
-     relative markdown paths, which GitHub renders for people with access. The dark variants
-     (docs/zcode-transfer-dark.png, docs/how-it-works-dark.png) switch automatically through
-     <picture> only in a public repository; bring that back if the repository goes public. -->
-![ZCode Transfer: the welcome screen, the save screen and the bring-over review](docs/zcode-transfer-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-dark.png">
+  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/zcode-transfer-light.png" alt="ZCode Transfer: the welcome screen, the save screen and the bring-over review">
+</picture>
 
 Two front ends, one specification ([SPEC.md](SPEC.md)):
 
@@ -37,7 +36,10 @@ Scenario ids in `test/e2e.mjs` (EXP…, IMP…, CLI…) match the spec's accepta
 
 For whoever is moving Macs and would rather not see a command line. One window, one question at a time.
 
-![The old Mac saves one transfer file; it moves by AirDrop, USB stick or shared disk; the new Mac opens it and everything lands in ZCode](docs/how-it-works-light.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-dark.png">
+  <img src="https://raw.githubusercontent.com/dparksports/zcode-migrate/main/docs/how-it-works-light.png" alt="The old Mac saves one transfer file; it moves by AirDrop, USB stick or shared disk; the new Mac opens it and everything lands in ZCode">
+</picture>
 
 **On the old Mac**, choose *Save a transfer file*. The window lists every project with its folders and tasks, marks folders that are missing, and saves everything as one file, `ZCode Transfer <date>.zcodetransfer`, wherever you choose. ZCode can stay open. Move the file with AirDrop, a USB stick or a shared disk.
 
