@@ -139,6 +139,8 @@ public struct FolderReview: Identifiable, Equatable {
     public let skipped: Bool
     /// The one task this folder is for, when it is not the project's own folder.
     public let taskTitle: String?
+    /// The project's main folder: ZCode starts a new task only where that one is.
+    public var primary = false
 }
 
 public struct ProjectReview: Identifiable, Equatable {
@@ -150,6 +152,8 @@ public struct ProjectReview: Identifiable, Equatable {
     public let joinsExisting: String?
     /// The name it gets here when its old name is already taken.
     public let arrivesAs: String?
+    /// Already on this Mac without a folder, and now pointed at the one that is found.
+    public var pointed = false
     public var folders: [FolderReview]
 }
 
@@ -166,6 +170,10 @@ public struct BringOverFlow: Equatable {
     public var withoutConversations = false
     public var alreadyHere = 0
     public var deletedHere = 0
+    /// Tasks already on this Mac that this import points at their folders, found now.
+    public var pointedNow = 0
+    /// Projects whose main folder is not on this Mac: ZCode starts no new task in them until it is.
+    public var noFolderHere = 0
     public var automations = 0
     /// Nothing in the file is new to this Mac.
     public var nothingToDo = false
@@ -184,6 +192,7 @@ public struct BringOverFlow: Equatable {
 
     public var resultTasks = 0
     public var resultProjects = 0
+    public var resultPointed = 0
     public var importBackup: ImportBackup?
     /// ZCode was open, so it was closed for the import and is being opened again.
     public var reopened = false
@@ -208,12 +217,16 @@ public final class TransferModel: ObservableObject {
     @Published public var problem: Problem?
     @Published public var save = SaveFlow()
     @Published public var bringOver = BringOverFlow()
+    /// Tasks already on this Mac whose folder is not here: ZCode cannot run commands in them until it is.
+    @Published public var withoutFolder = TasksWithoutFolder.none
     /// Whether the "this is my new Mac" screen has been shown already, so a file opened from
     /// Finder lands on the right screen.
     @Published public private(set) var zcodeRunning = false
 
     public let platform: Platform
     private var work: WorkFolder?
+    /// The file saved to point tasks at their folders. It is this app's own, and goes when the person leaves it.
+    private var repairFile: URL?
 
     public init(platform: Platform) {
         self.platform = platform
@@ -361,6 +374,9 @@ public final class TransferModel: ObservableObject {
     public func startAnotherFile() async {
         problem = nil
         bringOver = BringOverFlow(backups: bringOver.backups, undoNote: bringOver.undoNote)
+        // The file saved to point tasks at their folders has done its job.
+        if let repairFile { try? FileManager.default.removeItem(at: repairFile) }
+        repairFile = nil
     }
 
     public func refreshBackups() async {
@@ -369,6 +385,36 @@ public final class TransferModel: ObservableObject {
         let found = (try? await background { listBackups(Stores(dataRoot: root)) }) ?? []
         bringOver.backups = found.filter { $0.restoredAt == nil }
         zcodeRunning = platform.isZCodeRunning()
+        // What is here without its folder is only a note: a lookup that fails is a note gone, never a screen that will not show.
+        withoutFolder = (try? await background { try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: root) }) ?? .none
+    }
+
+    /// Points tasks already on this Mac at their folders, found now, without a file from the old Mac: this Mac's own
+    /// file is saved, and opened as one from the old Mac would be. What is already here is then only pointed at the
+    /// folders, never imported twice.
+    public func repairFolders() async {
+        problem = nil
+        guard zcodeIsSetUp else {
+            problem = Problem("ZCode hasn’t been set up on this Mac yet.", "Open ZCode once and quit it, then point your tasks at their folders.")
+            return
+        }
+        let root = platform.dataRoot
+        let name = TransferFile.suggestedFileName()
+        let ok = await busy("Saving a file of what is on this Mac…") { [self] in
+            let out = try freshScratch("repairing")
+            // The folder it was saved into has done its job once it is folded into the one file.
+            defer { try? FileManager.default.removeItem(at: out) }
+            let saved = try await background {
+                let result = try runExport(ExportOptions(zcodeHome: root, out: out, includeAutomations: false))
+                let file = try self.scratch().appendingPathComponent(name)
+                try? FileManager.default.removeItem(at: file)
+                try TransferFile.write(directory: result.outDir, to: file)
+                return file
+            }
+            repairFile = saved
+        }
+        guard ok else { return }
+        await openTransferFile(repairFile ?? URL(fileURLWithPath: "/"))
     }
 
     public func chooseTransferFile() async {
@@ -379,6 +425,11 @@ public final class TransferModel: ObservableObject {
     public func openTransferFile(_ url: URL) async {
         screen = .bringOver
         problem = nil
+        // Another file takes the place of the one saved to point tasks at their folders, which has done its job.
+        if let repairFile, repairFile != url {
+            try? FileManager.default.removeItem(at: repairFile)
+            self.repairFile = nil
+        }
         guard zcodeIsSetUp else {
             problem = Problem("ZCode hasn’t been set up on this Mac yet.", "Open ZCode once and quit it, then bring your file over.")
             return
@@ -397,7 +448,7 @@ public final class TransferModel: ObservableObject {
         let mapper = PathMapper(result.plan.maps.map { PathMapper.Entry(from: $0.from, to: $0.to, reason: $0.reason) })
         let rootRows = document["project_roots"].objects.sorted { ($0["position"]?.double ?? 0) < ($1["position"]?.double ?? 0) }
 
-        func folder(_ old: String, mapped: String, ofTask taskID: String? = nil) -> FolderReview {
+        func folder(_ old: String, mapped: String, ofTask taskID: String? = nil, primary: Bool = false) -> FolderReview {
             let skipped = bringOver.skipped.contains(mapped)
             let exists = isDirectory(mapped)
             var how: String?
@@ -414,16 +465,19 @@ public final class TransferModel: ObservableObject {
                     how = "same place as before"
                 }
             }
-            return FolderReview(original: old, mapped: mapped, found: exists, how: how, skipped: skipped, taskTitle: taskID.flatMap { titleOfTask[$0] })
+            return FolderReview(original: old, mapped: mapped, found: exists, how: how, skipped: skipped, taskTitle: taskID.flatMap { titleOfTask[$0] }, primary: primary)
         }
         let projectOfTask = Dictionary(tasks.compactMap { task in task["task_id"]?.string.map { ($0, task["project_id"]?.string) } }, uniquingKeysWith: { first, _ in first })
         let titleOfTask = Dictionary(tasks.compactMap { task in task["task_id"]?.string.map { ($0, task["title"]?.string ?? "") } }, uniquingKeysWith: { first, _ in first })
         let projectsInFile = document["projects"].objects
         let foldersOfProject = projectsInFile.map { project -> (id: String, folders: [FolderReview]) in
             let id = project["project_id"]?.string ?? ""
-            let folders = rootRows.filter { $0["project_id"]?.string == id }.map { row in
+            let rows = rootRows.filter { $0["project_id"]?.string == id }
+            let namesPrimary = rows.contains { ($0["is_primary"]?.int ?? 0) == 1 }
+            // ZCode's rule: a new task needs the project's main folder. The first folder stands in when none is marked.
+            let folders = rows.enumerated().map { at, row in
                 let old = row["root_path"]?.string ?? ""
-                return folder(old, mapped: mapper.map(old) ?? old)
+                return folder(old, mapped: mapper.map(old) ?? old, primary: (row["is_primary"]?.int ?? 0) == 1 || (!namesPrimary && at == 0))
             }
             return (id, folders)
         }
@@ -441,6 +495,11 @@ public final class TransferModel: ObservableObject {
         for entry in result.plan.tasks where entry.action == .insert {
             listTaskFolder(workspaces[entry.taskID] ?? "", entry.row["workspace_path"]?.string ?? "", entry.taskID)
         }
+        // A task already here, pointed at its folder now.
+        for entry in result.plan.tasks where entry.action == .repoint {
+            let old = workspaces[entry.taskID] ?? ""
+            listTaskFolder(old, entry.changes["workspace_path"]?.string ?? (mapper.map(old) ?? old), entry.taskID)
+        }
         // A session of a task can have a folder of its own.
         for entry in result.plan.unresolved where entry.sessionID != nil {
             listTaskFolder(entry.original, entry.mapped, entry.taskID)
@@ -452,6 +511,7 @@ public final class TransferModel: ObservableObject {
             return ProjectReview(
                 sourceID: id, name: project["name"]?.string ?? id, taskCount: tasks.filter { $0["project_id"]?.string == id }.count,
                 joinsExisting: plan?.action == .merge ? plan?.name : nil, arrivesAs: arrivesAs,
+                pointed: plan?.action == .repoint && !(plan?.moves.isEmpty ?? true),
                 folders: (foldersOfProject.first { $0.id == id }?.folders ?? []) + (taskFolders[id] ?? [])
             )
         }
@@ -463,6 +523,9 @@ public final class TransferModel: ObservableObject {
         bringOver.looseFolders = taskFolders[nil] ?? []
         bringOver.alreadyHere = result.plan.counts.tasksExisting
         bringOver.deletedHere = result.plan.counts.tasksPurged
+        bringOver.pointedNow = result.plan.counts.tasksRepointed
+        // ZCode starts no new task in a project whose main folder is not on this Mac.
+        bringOver.noFolderHere = projects.filter { $0.folders.contains { $0.primary && !$0.found } }.count
         bringOver.automations = result.plan.automations.filter { $0.action == .insert }.count
         bringOver.nothingToDo = result.plan.writes == 0
         bringOver.warnings = plainWarnings(result.plan.warnings)
@@ -548,10 +611,11 @@ public final class TransferModel: ObservableObject {
         let ok = await busy(nil) { [self] in
             let options = importOptions(apply: true)
             let root = platform.dataRoot
-            let (tasks, projects, backup, applied) = try await background {
+            let (tasks, projects, pointed, backup, applied) = try await background {
                 let result = try runImport(options)
                 let backup = result.backupDir.flatMap { dir in listBackups(Stores(dataRoot: root)).first { $0.dir == dir } }
-                return (result.plan.counts.tasksImported, result.plan.counts.projectsCreated + result.plan.counts.projectsMerged, backup, result.applied)
+                let counts = result.plan.counts
+                return (counts.tasksImported, counts.projectsCreated + counts.projectsMerged, counts.tasksRepointed, backup, result.applied)
             }
             guard applied else {
                 // The engine holds back, rather than writes half a plan, when a folder that was
@@ -563,6 +627,7 @@ public final class TransferModel: ObservableObject {
             }
             bringOver.resultTasks = tasks
             bringOver.resultProjects = projects
+            bringOver.resultPointed = pointed
             bringOver.importBackup = backup
             bringOver.nothingToDo = false
         }

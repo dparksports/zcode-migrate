@@ -410,6 +410,143 @@ struct FlowTests {
         }
     }
 
+    @Test("A project brought over without its folder gets no new task, and the app says so; once the folder is here, the same file points it at the folder") @MainActor
+    func projectWithoutFolder() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.openTransferFile(sandbox.transferFile)
+            // The person goes on without the folders, as they may.
+            await model.skipAllMissing()
+            var flow = model.bringOver
+            // ZCode starts no new task in a project whose main folder is not here: beta is the one.
+            #expect(flow.noFolderHere == 1)
+            #expect(flow.pointedNow == 0)
+            await model.bringOver()
+            flow = model.bringOver
+            #expect(flow.stage == .done)
+            #expect(flow.resultTasks == 6)
+            #expect(flow.noFolderHere == 1, "said again when it is done, with how to mend it")
+            let betaID = try rows(sandbox.tasks, "projects", "WHERE name = 'beta (imported)'").first?["project_id"]?.string ?? ""
+            #expect(try rows(sandbox.tasks, "project_roots", "WHERE project_id = ?", [betaID]).map { $0["root_path"]?.string ?? "" } == [sandbox.oldPaths.beta])
+
+            // The folder has arrived since, somewhere else on this Mac, and the person says where.
+            let arrived = join((sandbox.newHome as NSString).deletingLastPathComponent, "beta-arrived")
+            try FileManager.default.createDirectory(atPath: arrived, withIntermediateDirectories: true)
+            await model.startAnotherFile()
+            await model.openTransferFile(sandbox.transferFile)
+            sandbox.desktop.folderAnswers = [URL(fileURLWithPath: arrived)]
+            await model.chooseFolder(for: model.bringOver.projects[1].folders[0])
+            flow = model.bringOver
+            // Nothing is imported again; what is here is pointed at its folder.
+            #expect(flow.pointedNow == 1)
+            #expect(flow.noFolderHere == 0)
+            // The project keeps its id, so it is the same project, not a second one.
+            #expect(flow.projects.map { "\($0.name) \($0.pointed)" } == ["alpha false", "beta true"])
+            await model.skipAllMissing()
+            #expect(model.bringOver.missing.isEmpty)
+            await model.bringOver()
+            flow = model.bringOver
+            #expect(flow.stage == .done)
+            #expect(flow.resultTasks == 0)
+            #expect(flow.resultPointed == 1)
+
+            // The project and its task are pointed at the folder, under the names and ids they already had.
+            #expect(try rows(sandbox.tasks, "projects").count == 3)
+            #expect(try rows(sandbox.tasks, "tasks").count == 6)
+            #expect(try rows(sandbox.tasks, "project_roots", "WHERE project_id = ?", [betaID]).map { $0["root_path"]?.string ?? "" } == [arrived])
+            #expect(try rows(sandbox.tasks, "tasks", "WHERE task_id = 'sess_t3-run'").first?["workspace_path"]?.string == arrived)
+            #expect(try rows(join(sandbox.newHome, "cli", "db", "db.sqlite"), "session", "WHERE id = 'sess_t3-run'").first?["directory"]?.string == arrived)
+
+            // A third time: everything is where it should be.
+            await model.startAnotherFile()
+            await model.openTransferFile(sandbox.transferFile)
+            await model.skipAllMissing()
+            flow = model.bringOver
+            #expect(flow.pointedNow == 0)
+            #expect(flow.nothingToDo)
+        }
+    }
+
+    @Test("Tasks brought over without their folder are counted where a file is opened, and are pointed at their folders without the old Mac's file") @MainActor
+    func repairWithoutFile() async throws {
+        try await withSandbox { sandbox in
+            try sandbox.retireOldMac()
+            // The app's work folders in the temporary folder, by name.
+            let temporary = FileManager.default.temporaryDirectory.path
+            func workFolders() throws -> [String] {
+                try FileManager.default.contentsOfDirectory(atPath: temporary).filter { $0.hasPrefix("zcode-transfer-work-") }.sorted()
+            }
+            let before = try workFolders()
+            let model = TransferModel(platform: sandbox.desktop)
+            await model.startBringingOver()
+            #expect(model.withoutFolder == .none)
+
+            // The person goes on without the folders.
+            await model.openTransferFile(sandbox.transferFile)
+            await model.skipAllMissing()
+            await model.bringOver()
+            #expect(model.bringOver.stage == .done)
+            // Said where a file is opened, in the engine's own counts.
+            let counted = try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: sandbox.newHome)
+            #expect(counted.projectCount == 1)
+            #expect(counted.taskCount >= 1)
+            #expect(model.withoutFolder == counted)
+
+            // One of the folders arrives. No file from the old Mac is at hand, and none is needed: this Mac's own
+            // file is saved and opened, with everything that is here in it, under the names and ids it already has.
+            let arrived = join((sandbox.newHome as NSString).deletingLastPathComponent, "beta-arrived")
+            try FileManager.default.createDirectory(atPath: arrived, withIntermediateDirectories: true)
+            await model.repairFolders()
+            var flow = model.bringOver
+            #expect(flow.stage == .reviewing)
+            #expect(flow.file?.lastPathComponent.range(of: "^ZCode Transfer \\d{4}-\\d{2}-\\d{2}\\.zcodetransfer$", options: .regularExpression) != nil)
+            // Nothing in it is new: it is this Mac's own state, saved a moment ago.
+            #expect(flow.pointedNow == 0)
+            #expect(flow.noFolderHere == 1)
+            let imported = try #require(flow.projects.first { $0.name == "beta (imported)" })
+            #expect(imported.folders.map { "\($0.original) \($0.found)" } == ["\(sandbox.oldPaths.beta) false"])
+            // This Mac's own project of nearly the same name has its folder, and is left alone.
+            #expect(flow.projects.first { $0.name == "beta" }?.folders.allSatisfy { $0.found } == true)
+            let betaID = try rows(sandbox.tasks, "projects", "WHERE name = 'beta (imported)'").first?["project_id"]?.string ?? ""
+            sandbox.desktop.folderAnswers = [URL(fileURLWithPath: arrived)]
+            await model.chooseFolder(for: imported.folders[0])
+            await model.skipAllMissing()
+            flow = model.bringOver
+            #expect(flow.missing.isEmpty)
+            // Said in the review, before anything is written.
+            #expect(flow.pointedNow == 1)
+            #expect(flow.noFolderHere == 0)
+            #expect(flow.projects.map { "\($0.name) \($0.pointed)" } == ["alpha false", "beta false", "beta (imported) true"])
+            await model.bringOver()
+            flow = model.bringOver
+            #expect(flow.stage == .done)
+            // Nothing is imported twice: the task that was here is pointed at its folder.
+            #expect(flow.resultTasks == 0)
+            #expect(flow.resultPointed == 1)
+            #expect(flow.noFolderHere == 0)
+            // The project keeps its id, so it is the same project, not a second one.
+            #expect(try rows(sandbox.tasks, "projects").count == 3)
+            #expect(try rows(sandbox.tasks, "tasks").count == 6)
+            #expect(try rows(sandbox.tasks, "project_roots", "WHERE project_id = ?", [betaID]).map { $0["root_path"]?.string ?? "" } == [arrived])
+            #expect(try rows(sandbox.tasks, "tasks", "WHERE task_id = 'sess_t3-run'").first?["workspace_path"]?.string == arrived)
+            #expect(try rows(join(sandbox.newHome, "cli", "db", "db.sqlite"), "session", "WHERE id = 'sess_t3-run'").first?["directory"]?.string == arrived)
+            // What is mended is no longer counted.
+            #expect(model.withoutFolder.taskCount < counted.taskCount)
+            #expect(model.withoutFolder == (try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: sandbox.newHome)))
+
+            // The file that was saved to mend it goes when the person leaves it, and leaves nothing in the temp folder.
+            await model.startAnotherFile()
+            let after = try workFolders()
+            #expect(after.count == before.count + 1)
+            for folder in Set(after).subtracting(before) {
+                #expect(try FileManager.default.contentsOfDirectory(atPath: join(temporary, folder)).isEmpty)
+            }
+            model.discardWorkFolder()
+            #expect(try workFolders() == before)
+        }
+    }
+
     @Test("A file with nothing new is recognised, and takes no backup") @MainActor
     func nothingToDo() async throws {
         try await withSandbox { sandbox in

@@ -67,11 +67,34 @@ struct BringOverView: View {
                     .keyboardShortcut(.defaultAction)
                 Text("or double-click the file in Finder.").foregroundStyle(.secondary)
             }
+            if model.withoutFolder.taskCount > 0 { withoutFolderCard }
             if let note = flow.undoNote {
                 Note(symbol: "checkmark.circle.fill", color: .green, text: note)
             }
             if !flow.backups.isEmpty { earlierImports }
         }
+    }
+
+    /// Tasks already on this Mac whose folder is not here: what that means, and the way out.
+    private var withoutFolderCard: some View {
+        let counts = model.withoutFolder
+        let one = counts.taskCount == 1
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(counted(counts.taskCount, "task")) on this Mac \(one ? "is" : "are") without \(one ? "its folder" : "their folders")")
+                        .font(.headline)
+                    Text("ZCode cannot run commands in \(one ? "it" : "them") until \(one ? "its folder is" : "their folders are") here. No file from the old Mac is needed: a file of what is on this Mac is saved and opened, and \(one ? "its folder" : "their folders") found or chosen.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button(one ? "Point It at Its Folder…" : "Point Them at Their Folders…") { Task { await model.repairFolders() } }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.orange.opacity(0.3)))
     }
 
     private var earlierImports: some View {
@@ -109,6 +132,9 @@ struct BringOverView: View {
                 // Nothing will be written, so where the folders are does not matter.
                 Note(symbol: "checkmark.circle.fill", color: .green,
                      text: "ZCode on this Mac already has every task in this file, so there is nothing to change.")
+                if flow.noFolderHere > 0 {
+                    Note(symbol: "exclamationmark.triangle.fill", color: .orange, text: withoutFolder(flow.noFolderHere, howToMend: true))
+                }
             } else {
                 if !flow.missing.isEmpty { missingBanner }
             }
@@ -142,7 +168,7 @@ struct BringOverView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(counted(missing.count, "folder")) from the old Mac \(missing.count == 1 ? "has" : "have") not been found here yet")
                         .font(.headline)
-                    Text("ZCode needs a project’s folder to exist. Point at the folder that holds your work on this Mac, and ZCode Transfer matches the rest by git remote or by name.")
+                    Text("ZCode needs a project’s folder to exist: without it, the project gets no new task and its tasks cannot run commands. Point at the folder that holds your work on this Mac, and ZCode Transfer matches the rest by git remote or by name.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let note = flow.searchNote { Text(note).font(.callout) }
                 }
@@ -150,7 +176,7 @@ struct BringOverView: View {
             HStack(spacing: 12) {
                 Button("Look for My Projects…") { Task { await model.lookForFolders() } }
                 Button("Continue Without Them") { Task { await model.skipAllMissing() } }
-                    .help("Brings the tasks over with the folder paths they had on the old Mac")
+                    .help("Brings the tasks over with the folder paths they had on the old Mac. Those projects get no new task, and their tasks cannot run commands, until their folders are here.")
             }
         }
         .padding(12)
@@ -184,6 +210,10 @@ struct BringOverView: View {
             Note(symbol: "checkmark.circle", color: .green,
                  text: "\(counted(flow.alreadyHere, "task")) already on this Mac \(flow.alreadyHere == 1 ? "is" : "are") left alone.")
         }
+        if flow.pointedNow > 0 {
+            Note(symbol: "checkmark.circle", color: .green,
+                 text: "\(counted(flow.pointedNow, "task")) already on this Mac \(flow.pointedNow == 1 ? "is" : "are") pointed at \(flow.pointedNow == 1 ? "its folder" : "their folders"), found now.")
+        }
         if flow.deletedHere > 0 {
             Note(symbol: "trash", color: .secondary,
                  text: "\(counted(flow.deletedHere, "task")) \(flow.deletedHere == 1 ? "was" : "were") deleted for good on this Mac and won’t come back.")
@@ -191,6 +221,9 @@ struct BringOverView: View {
         if flow.automations > 0 {
             Note(symbol: "clock.badge.checkmark", color: .secondary,
                  text: "\(counted(flow.automations, "scheduled automation")) arrive\(flow.automations == 1 ? "s" : "") switched off.")
+        }
+        if flow.noFolderHere > 0 {
+            Note(symbol: "exclamationmark.triangle.fill", color: .orange, text: withoutFolder(flow.noFolderHere, howToMend: true))
         }
     }
 
@@ -204,15 +237,20 @@ struct BringOverView: View {
                 Text("Everything is already on this Mac").font(.title2.bold())
                 Text("ZCode already has every task in this file.").foregroundStyle(.secondary)
             } else {
-                Text("Brought over \(counted(flow.resultProjects, "project")) and \(counted(flow.resultTasks, "task"))")
-                    .font(.title2.bold())
-                    .multilineTextAlignment(.center)
+                Text(doneTitle(flow)).font(.title2.bold()).multilineTextAlignment(.center)
+                if flow.resultPointed > 0, flow.resultTasks + flow.resultProjects > 0 {
+                    Note(symbol: "checkmark.circle", color: .green,
+                         text: "\(counted(flow.resultPointed, "task")) already on this Mac \(flow.resultPointed == 1 ? "is" : "are") pointed at \(flow.resultPointed == 1 ? "its folder" : "their folders").")
+                }
                 if flow.reopened {
                     Note(symbol: "arrow.clockwise", color: .secondary, text: "ZCode is opening again. Your projects are in its sidebar.")
                 } else {
                     Note(symbol: "sidebar.left", color: .secondary, text: "Open ZCode to find your projects in its sidebar.")
                     Button("Open ZCode") { model.platform.openZCode() }
                 }
+            }
+            if flow.noFolderHere > 0 {
+                Note(symbol: "exclamationmark.triangle.fill", color: .orange, text: withoutFolder(flow.noFolderHere, howToMend: true))
             }
             if let backup = flow.importBackup {
                 HStack(spacing: 10) {
@@ -273,6 +311,23 @@ struct BringOverView: View {
     }
 }
 
+// ---- Words -----------------------------------------------------------------------------------
+
+/// What it means that a project is here without its main folder, and how that is mended.
+private func withoutFolder(_ count: Int, howToMend: Bool) -> String {
+    let one = count == 1
+    let said = "\(counted(count, "project")) \(one ? "is" : "are") here without \(one ? "its folder" : "their folders"): ZCode starts no new task in \(one ? "it" : "them"), and \(one ? "its tasks" : "their tasks") cannot run commands, until \(one ? "the folder is" : "they are") on this Mac."
+    return howToMend ? "\(said) Once \(one ? "its folder is" : "their folders are") here, point \(one ? "it" : "them") at \(one ? "the folder" : "the folders") from here, with a file or without one: nothing is brought over twice." : said
+}
+
+/// What the done screen is about: what came over, or what was pointed at its folder when nothing did.
+private func doneTitle(_ flow: BringOverFlow) -> String {
+    if flow.resultTasks + flow.resultProjects == 0, flow.resultPointed > 0 {
+        return flow.resultPointed == 1 ? "Pointed 1 task at its folder" : "Pointed \(counted(flow.resultPointed, "task")) at their folders"
+    }
+    return "Brought over \(counted(flow.resultProjects, "project")) and \(counted(flow.resultTasks, "task"))"
+}
+
 // ---- Rows ------------------------------------------------------------------------------------
 
 /// Accepts a transfer file dragged onto it from Finder.
@@ -317,6 +372,7 @@ private struct ProjectRow: View {
                     Text(project.name).font(.headline)
                     if let existing = project.joinsExisting { Tag(text: "added to your “\(existing)”") }
                     if let name = project.arrivesAs { Tag(text: "arrives as “\(name)”") }
+                    if project.pointed { Tag(text: "already here; pointed at its folder") }
                     Spacer(minLength: 8)
                     Text(counted(project.taskCount, "task")).font(.callout).foregroundStyle(.secondary)
                 }
@@ -355,7 +411,8 @@ private struct FolderLine: View {
                     }
                 } else if folder.skipped {
                     PathText(path: folder.original)
-                    Text("is not on this Mac; tasks keep the path they had").font(.caption).foregroundStyle(.secondary)
+                    Text(folder.primary ? "is not on this Mac: ZCode starts no new task in the project, and its tasks cannot run commands, until its folder is here" : "is not on this Mac; tasks keep the path they had")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
                     PathText(path: folder.original, prominent: true)
                     Text(folder.taskTitle.map { "for the task “\($0)”: not on this Mac yet" } ?? "is not on this Mac yet")

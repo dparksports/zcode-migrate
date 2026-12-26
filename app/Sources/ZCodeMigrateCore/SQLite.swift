@@ -255,6 +255,14 @@ public func insertRow(_ db: Database, _ schema: String, _ table: String, _ row: 
     try db.run(sql, kept.map { SQLiteValue(row[$0] ?? .null) })
 }
 
+/// A plain UPDATE of the columns in `changes`, for the rows where every column in `where` holds the value given.
+public func updateRow(_ db: Database, _ schema: String, _ table: String, _ changes: JSONObject, _ whereClause: JSONObject) throws {
+    let assignments = changes.pairs
+    let conditions = whereClause.pairs
+    let sql = "UPDATE \(quote(schema)).\(quote(table)) SET \(assignments.map { "\(quote($0.0)) = ?" }.joined(separator: ", ")) WHERE \(conditions.map { "\(quote($0.0)) = ?" }.joined(separator: " AND "))"
+    try db.run(sql, (assignments + conditions).map { SQLiteValue($0.1) })
+}
+
 /// The columns of `row` that exist on the target, and the ones that had to be dropped.
 public func intersectColumns(_ row: JSONObject, _ target: [String]) -> (kept: [String], dropped: [String]) {
     let present = Set(target)

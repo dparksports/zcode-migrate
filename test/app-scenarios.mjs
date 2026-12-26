@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { listBackups, restoreBackup } from "../lib/backups.mjs";
 import { runExport } from "../lib/export.mjs";
-import { defaultRunningMarkers, defaultRunningProbes, runImport } from "../lib/import.mjs";
+import { defaultRunningMarkers, defaultRunningProbes, runImport, tasksWithoutFolder } from "../lib/import.mjs";
 import { createPathMapper, isWindowsPath } from "../lib/paths.mjs";
 import { locateProjects } from "../lib/project-locator.mjs";
 import { startApp } from "../lib/app/server.mjs";
@@ -556,6 +556,117 @@ export function registerAppScenarios(test, world) {
         ["runtime_command_6:sess_t3-run", "sess_t3-run"],
       ],
     );
+    await close();
+  });
+
+  test("APP15", "a project brought over without its folder gets no new task, and the page says so; once the folder is here, the same file points it at the folder", async () => {
+    const dataRoot = await appComputer();
+    const index = join(dataRoot, "v2", "tasks-index.sqlite");
+    const { call, close } = await openApp(fakeDesktop(dataRoot));
+
+    // The person goes on without the folders, as they may.
+    let answer = await upload(call, "ZCode Transfer 2026-12-25.zcodetransfer");
+    answer = await call("POST", "/api/skip-all", {});
+    let flow = answer.body.state.bringOver;
+    // ZCode starts no new task in a project whose main folder is not here: beta is the one.
+    assert.equal(flow.noFolderHere, 1);
+    assert.equal(flow.pointedNow, 0);
+    answer = await call("POST", "/api/bring-over", {});
+    flow = answer.body.state.bringOver;
+    assert.equal(flow.stage, "done", JSON.stringify(answer.body.state.problem));
+    assert.equal(flow.resultTasks, 6);
+    assert.equal(flow.noFolderHere, 1, "said again when it is done, with how to mend it");
+    const betaID = rows(index, "projects", "WHERE name = 'beta (imported)'")[0].project_id;
+    assert.equal(rows(index, "project_roots", "WHERE project_id = ?", betaID)[0].root_path, world.oldPaths.beta);
+
+    // The folder has arrived since, somewhere else on this computer, and the person says where.
+    const arrived = join(dirname(dataRoot), "beta-arrived");
+    await mkdir(arrived, { recursive: true });
+    answer = await call("POST", "/api/another", {});
+    answer = await upload(call, "ZCode Transfer 2026-12-25.zcodetransfer");
+    answer = await call("POST", "/api/folder", { old: world.oldPaths.beta, path: arrived });
+    flow = answer.body.state.bringOver;
+    // Nothing is imported again; what is here is pointed at its folder.
+    assert.equal(flow.pointedNow, 1);
+    assert.equal(flow.noFolderHere, 0);
+    // The project keeps its id, so it is the same project, not a second one.
+    assert.deepEqual(
+      flow.projects.map((project) => [project.name, Boolean(project.pointed)]),
+      [
+        ["alpha", false],
+        ["beta", true],
+      ],
+    );
+    for (const original of [world.oldPaths.alphaExtra, world.oldPaths.removedRepo]) answer = await call("POST", "/api/skip", { mapped: original });
+    assert.equal(answer.body.state.bringOver.missing, 0);
+    answer = await call("POST", "/api/bring-over", {});
+    flow = answer.body.state.bringOver;
+    assert.equal(flow.stage, "done", JSON.stringify(answer.body.state.problem));
+    assert.equal(flow.resultTasks, 0);
+    assert.equal(flow.resultPointed, 1);
+
+    // The project and its task are pointed at the folder, under the names and ids they already had.
+    assert.equal(rows(index, "projects").length, 3);
+    assert.equal(rows(index, "tasks").length, 6);
+    assert.equal(rows(index, "project_roots", "WHERE project_id = ?", betaID)[0].root_path, arrived);
+    assert.equal(rows(index, "tasks", "WHERE task_id = 'sess_t3-run'")[0].workspace_path, arrived);
+    assert.equal(rows(join(dataRoot, "cli", "db", "db.sqlite"), "session", "WHERE id = 'sess_t3-run'")[0].directory, arrived);
+
+    // A third time: everything is where it should be.
+    answer = await call("POST", "/api/another", {});
+    answer = await upload(call, "ZCode Transfer 2026-12-25.zcodetransfer");
+    answer = await call("POST", "/api/skip-all", {});
+    assert.equal(answer.body.state.bringOver.pointedNow, 0);
+    assert.equal(answer.body.state.bringOver.nothingToDo, true);
+    await close();
+  });
+
+  test("APP16", "tasks brought over without their folder are counted where a file is opened, and are pointed at their folders without the old computer's file", async () => {
+    const dataRoot = await appComputer();
+    const index = join(dataRoot, "v2", "tasks-index.sqlite");
+    const state = { running: false, opened: 0 };
+    const { call, close, workRoot } = await openApp(fakeDesktop(dataRoot, state), state);
+    let answer = await upload(call, "ZCode Transfer 2026-12-25.zcodetransfer");
+    assert.deepEqual(answer.body.state.withoutFolder, { taskCount: 0, projectCount: 0 }, "nothing is here yet");
+
+    // The person goes on without the folders.
+    answer = await call("POST", "/api/skip-all", {});
+    answer = await call("POST", "/api/bring-over", {});
+    assert.equal(answer.body.state.bringOver.stage, "done", JSON.stringify(answer.body.state.problem));
+    // Said on the screen where a file is opened, in the engine's own counts: the project without its main folder, and
+    // every task without its folder.
+    const { taskCount, projectCount, folders } = await tasksWithoutFolder(dataRoot);
+    assert.equal(projectCount, 1);
+    assert.ok(taskCount >= 1, folders.map((folder) => folder.path).join(", "));
+    assert.deepEqual(answer.body.state.withoutFolder, { taskCount, projectCount });
+
+    // One of the folders arrives. No file from the old computer is at hand, and none is needed.
+    const arrived = join(dirname(dataRoot), "beta-arrived");
+    await mkdir(arrived, { recursive: true });
+    answer = await call("POST", "/api/repair", {});
+    let flow = answer.body.state.bringOver;
+    assert.equal(flow.stage, "reviewing", JSON.stringify(answer.body.state.problem));
+    assert.match(flow.fileName, /^ZCode Transfer \d{4}-\d{2}-\d{2}\.zcodetransfer$/);
+    answer = await call("POST", "/api/folder", { old: world.oldPaths.beta, path: arrived });
+    answer = await call("POST", "/api/skip-all", {});
+    assert.equal(answer.body.state.bringOver.missing, 0);
+    answer = await call("POST", "/api/bring-over", {});
+    flow = answer.body.state.bringOver;
+    assert.equal(flow.stage, "done", JSON.stringify(answer.body.state.problem));
+    // Nothing is imported twice: the task that was here is pointed at its folder.
+    assert.equal(flow.resultTasks, 0);
+    assert.equal(flow.resultPointed, 1);
+    assert.equal(rows(index, "projects").length, 3);
+    assert.equal(rows(index, "tasks", "WHERE task_id = 'sess_t3-run'")[0].workspace_path, arrived);
+
+    // What is mended is no longer counted; what is not still is.
+    const left = await tasksWithoutFolder(dataRoot);
+    assert.ok(left.taskCount < taskCount);
+    assert.deepEqual((await call("GET", "/api/state")).body.state.withoutFolder, { taskCount: left.taskCount, projectCount: left.projectCount });
+
+    // The file that was saved to mend it is not left behind.
+    answer = await call("POST", "/api/another", {});
+    assert.deepEqual(await workFiles({ workRoot }), []);
     await close();
   });
 

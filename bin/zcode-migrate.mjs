@@ -179,6 +179,8 @@ function printImport(result) {
   for (const project of plan.projects) {
     if (project.action === "merge") {
       out.push(`  merge   ${project.name}  (already here${project.addRoots.length ? `, +${project.addRoots.length} folder(s)` : ""})`);
+    } else if (project.action === "repoint") {
+      out.push(`  re-point ${project.name}  (already here; pointed at its folder, found now)`);
     } else {
       out.push(`  create  ${project.name}${project.renamed ? "  (renamed: name already in use)" : ""}`);
     }
@@ -190,6 +192,7 @@ function printImport(result) {
   out.push(`Tasks (${plan.tasks.length})`);
   out.push(`  import  ${inserted.length}`);
   out.push(`  skip    ${plan.counts.tasksExisting} already on this computer, ${plan.counts.tasksPurged} permanently deleted on this computer`);
+  if (plan.counts.tasksRepointed > 0) out.push(`  re-point ${plan.counts.tasksRepointed} already on this computer, pointed at their folders, found now`);
   for (const task of inserted) {
     const sessions = task.sessions.filter((session) => session.action === "insert");
     out.push(`    + ${task.title || task.taskId}`);
@@ -215,7 +218,8 @@ function printImport(result) {
   if (result.noop) {
     out.push("Nothing to write: everything in this export is already on this computer. No backup was taken.");
   } else if (applied) {
-    out.push(`Done. ${plan.counts.tasksImported} task(s) imported. To undo: quit ZCode and follow ${join(backupDir, "backup.json")}.`);
+    const repointed = plan.counts.tasksRepointed > 0 ? `, ${plan.counts.tasksRepointed} task(s) already here pointed at their folders` : "";
+    out.push(`Done. ${plan.counts.tasksImported} task(s) imported${repointed}. To undo: quit ZCode and follow ${join(backupDir, "backup.json")}.`);
   } else if (plan.blocked) {
     out.push("Blocked: resolve the folders above with --map OLD=NEW, or pass --allow-unresolved to import with the old paths.");
   } else {

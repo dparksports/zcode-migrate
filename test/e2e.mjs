@@ -19,7 +19,7 @@ import { promisify } from "node:util";
 import { AUTOMATION_DEFINITION_COLUMNS } from "../lib/tables.mjs";
 import { openArchive, sha256 } from "../lib/archive.mjs";
 import { runExport } from "../lib/export.mjs";
-import { runImport } from "../lib/import.mjs";
+import { runImport, tasksWithoutFolder } from "../lib/import.mjs";
 import { createPathMapper, projectIdFromDirectory, workspaceHash } from "../lib/paths.mjs";
 import { locateStores } from "../lib/stores.mjs";
 import { openReadOnly } from "../lib/sqlite.mjs";
@@ -912,6 +912,104 @@ test("IMP22", "an input whose id this computer already has for a conversation of
   const again = await runImport(importOptions({ archive: file, apply: true }));
   assert.equal(again.plan.writes, 0);
   assert.equal(again.plan.counts.inputsWithNewIds, 0);
+});
+
+test("IMP23", "importing the same file again points what an earlier import left without a folder at the folder, once it is here", async () => {
+  const file = join(root, "imp23");
+  await copyTree(archive.outDir, file);
+  await doctor(file, "projects.json", (text) => {
+    const content = JSON.parse(text);
+    content.groups.task_group_members.push({ group_id: "g-1", workspace_key: oldPaths.beta, workspace_path: oldPaths.beta, workspace_identity: null, task_id: "sess_t3-run", sort_order: 0, added_at: T0, created_at: T0, updated_at: T0 });
+    content.groups.task_group_admissions.push({ workspace_key: oldPaths.beta, task_id: "sess_t3-run", system_kind: "k", user_organized: 1, creation_id: "c2" });
+    return JSON.stringify(content);
+  });
+
+  // As on a real move: the first import happens before the folders have arrived, and beta's is left as it was.
+  await freshTarget();
+  const maps = importOptions().map.filter((entry) => !entry.startsWith(`${oldPaths.beta}=`));
+  const first = await runImport(importOptions({ archive: file, apply: true, map: maps, allowedUnresolved: [oldPaths.beta] }));
+  assert.equal(first.plan.counts.tasksImported, 6);
+  const project = rows(newStores.tasksIndex, "projects", "WHERE name = 'beta (imported)'")[0];
+  assert.ok(project, "the project came over the first time");
+  const projectID = project.project_id;
+  assert.deepEqual(rows(newStores.tasksIndex, "project_roots", "WHERE project_id = ?", projectID).map((row) => row.root_path), [oldPaths.beta]);
+
+  // While the folder is still nowhere, importing again changes nothing.
+  const before = [dump(newStores.tasksIndex), dump(newStores.cliDb)];
+  const still = await runImport(importOptions({ archive: file, map: maps, allowedUnresolved: [oldPaths.beta] }));
+  assert.equal(still.plan.writes, 0);
+  assert.deepEqual([dump(newStores.tasksIndex), dump(newStores.cliDb)], before);
+
+  // The folder arrives somewhere else, and the person says where, as the screens' choosing a folder does.
+  await mkdir(newPaths.beta2, { recursive: true });
+  const plan = (await runImport(importOptions({ archive: file }))).plan;
+  assert.equal(plan.blocked, false);
+  assert.equal(plan.counts.projectsRepointed, 1);
+  assert.equal(plan.counts.tasksRepointed, 1);
+  assert.equal(plan.counts.sessionsRepointed, 1);
+  assert.equal(plan.counts.tasksImported + plan.counts.projectsCreated, 0, "nothing is imported twice");
+  assert.deepEqual(plan.projects.filter((entry) => entry.action === "repoint").map((entry) => [entry.name, entry.roots.map((root) => root.root_path)]), [["beta (imported)", [newPaths.beta2]]]);
+  assert.deepEqual(plan.unresolved, []);
+
+  const repointed = await runImport(importOptions({ archive: file, apply: true }));
+  assert.equal(repointed.applied, true);
+  // The project has its folder and keeps its name and id; no second project appears.
+  assert.equal(rows(newStores.tasksIndex, "projects").length, 3);
+  assert.deepEqual(rows(newStores.tasksIndex, "projects", "WHERE project_id = ?", projectID).map((row) => row.name), ["beta (imported)"]);
+  assert.deepEqual(rows(newStores.tasksIndex, "project_roots", "WHERE project_id = ?", projectID).map((row) => [row.root_path, row.is_primary]), [[newPaths.beta2, 1]]);
+  // The task and its conversation point at the folder; nothing else about them changed.
+  assert.equal(rows(newStores.tasksIndex, "tasks").length, 6);
+  const task = rows(newStores.tasksIndex, "tasks", "WHERE task_id = 'sess_t3-run'")[0];
+  assert.deepEqual([task.workspace_path, task.workspace_key, task.project_id], [newPaths.beta2, newPaths.beta2, projectID]);
+  assert.equal(JSON.parse(task.meta_json).workspacePath, newPaths.beta2);
+  const session = rows(newStores.cliDb, "session", "WHERE id = 'sess_t3-run'")[0];
+  assert.deepEqual([session.directory, session.project_id], [newPaths.beta2, projectIdFromDirectory(newPaths.beta2)]);
+  // Rows that name the task by its folder follow it.
+  assert.deepEqual(
+    rows(newStores.tasksIndex, "task_group_members").map((row) => [row.task_id, row.workspace_key, row.workspace_path]),
+    [
+      ["sess_t1-main", newPaths.alpha, newPaths.alpha],
+      ["sess_t3-run", newPaths.beta2, newPaths.beta2],
+    ],
+  );
+  assert.deepEqual(
+    rows(newStores.tasksIndex, "task_group_admissions").map((row) => [row.task_id, row.workspace_key]),
+    [
+      ["sess_t1-main", newPaths.alpha],
+      ["sess_t3-run", newPaths.beta2],
+    ],
+  );
+  // A task whose folder is here is never moved, whatever the mappings say about its folder.
+  const untouched = rows(newStores.tasksIndex, "tasks", "WHERE task_id = 'sess_t1-main'")[0];
+  assert.equal(untouched.workspace_path, newPaths.alpha);
+  // A third time: everything is where it should be, and nothing is written.
+  const third = await runImport(importOptions({ archive: file, apply: true }));
+  assert.equal(third.plan.writes, 0);
+  // Without saying where the folder is again: the project is known by its id, so it is not imported a second time.
+  const fourth = await runImport(importOptions({ archive: file, apply: true, map: maps, allowedUnresolved: [oldPaths.beta] }));
+  assert.equal(fourth.plan.writes, 0);
+  assert.equal(rows(newStores.tasksIndex, "projects").length, 3);
+  assert.deepEqual(rows(newStores.tasksIndex, "project_roots", "WHERE project_id = ?", projectID).map((row) => row.root_path), [newPaths.beta2]);
+});
+
+test("IMP24", "what an import left without a folder is found on this computer for as long as its folder is not here", async () => {
+  await freshTarget();
+  const none = { taskCount: 0, projectCount: 0, folders: [] };
+  assert.deepEqual(await tasksWithoutFolder(newHome), none);
+  // The first import happens before the folder has arrived.
+  const maps = importOptions().map.filter((entry) => !entry.startsWith(`${oldPaths.beta}=`));
+  await runImport(importOptions({ apply: true, map: maps, allowedUnresolved: [oldPaths.beta] }));
+  assert.deepEqual(await tasksWithoutFolder(newHome), {
+    taskCount: 1,
+    projectCount: 1,
+    folders: [{ path: oldPaths.beta, project: "beta (imported)", taskCount: 1 }],
+  });
+  // Read only, so it is said while ZCode is open too: nothing changed.
+  await mkdir(newPaths.beta2, { recursive: true });
+  await runImport(importOptions({ apply: true }));
+  assert.deepEqual(await tasksWithoutFolder(newHome), none);
+  // A computer where ZCode never ran has nothing to look at.
+  assert.deepEqual(await tasksWithoutFolder(join(root, "nowhere", ".zcode")), none);
 });
 
 test("IMP19", "a metadata-only export imports tasks without sessions", async () => {

@@ -420,6 +420,108 @@ extension Acceptance.ImportScenarios {
         #expect(again.counts.inputsWithNewIds == 0)
     }
 
+    @Test("IMP23 importing the same file again points what an earlier import left without a folder at the folder, once it is here")
+    func imp23() throws {
+        let file = join(world.root, "imp23")
+        try copyTree(world.archive.outDir.path, file)
+        try doctor(file, "projects.json") { value in
+            var groups = value["groups"].object ?? JSONObject()
+            let member: JSONObject = [
+                "group_id": "g-1", "workspace_key": .string(world.oldPaths.beta), "workspace_path": .string(world.oldPaths.beta), "workspace_identity": .null,
+                "task_id": "sess_t3-run", "sort_order": .int(0), "added_at": .int(T0), "created_at": .int(T0), "updated_at": .int(T0),
+            ]
+            let admission: JSONObject = ["workspace_key": .string(world.oldPaths.beta), "task_id": "sess_t3-run", "system_kind": "k", "user_organized": .int(1), "creation_id": "c2"]
+            groups["task_group_members"] = .array((groups["task_group_members"]?.array ?? []) + [.object(member)])
+            groups["task_group_admissions"] = .array((groups["task_group_admissions"]?.array ?? []) + [.object(admission)])
+            return setting(value, "groups", .object(groups))
+        }
+        let fileURL = URL(fileURLWithPath: file)
+        func options(_ maps: [String], apply: Bool = false, allowed: Set<String> = []) throws -> ImportOptions {
+            var base = try world.importOptions(archive: fileURL, apply: apply)
+            base.map = maps
+            base.allowedUnresolved = allowed
+            return base
+        }
+        // Everything mapped except beta, which is left as it was.
+        let withoutBeta = try world.importOptions().map.filter { !$0.hasPrefix("\(world.oldPaths.beta)=") }
+        // The person says where beta is now, as choosing a folder does.
+        let withBeta = try world.importOptions().map
+
+        // As on a real move: the first import happens before the folders have arrived, and beta's is left as it was.
+        try world.freshTarget()
+        let first = try runImport(try options(withoutBeta, apply: true, allowed: [world.oldPaths.beta]))
+        #expect(first.plan.counts.tasksImported == 6)
+        let project = try rows(world.newStores.tasksIndex, "projects", "WHERE name = 'beta (imported)'")
+        #expect(project.count == 1, "the project came over the first time")
+        let projectID = project.first?["project_id"]?.string ?? ""
+        #expect(try rows(world.newStores.tasksIndex, "project_roots", "WHERE project_id = ?", [projectID]).map { $0["root_path"]?.string ?? "" } == [world.oldPaths.beta])
+
+        // While the folder is still nowhere, importing again changes nothing.
+        let before = try [indexDump(), cliDump()]
+        let still = try runImport(try options(withoutBeta, allowed: [world.oldPaths.beta]))
+        #expect(still.plan.writes == 0)
+        #expect(try [indexDump(), cliDump()] == before)
+
+        // The folder arrives somewhere else.
+        try FileManager.default.createDirectory(atPath: world.newPaths.beta2, withIntermediateDirectories: true)
+        let plan = try runImport(try options(withBeta)).plan
+        #expect(!plan.blocked)
+        #expect(plan.counts.projectsRepointed == 1)
+        #expect(plan.counts.tasksRepointed == 1)
+        #expect(plan.counts.sessionsRepointed == 1)
+        #expect(plan.counts.tasksImported + plan.counts.projectsCreated == 0, "nothing is imported twice")
+        #expect(plan.unresolved.isEmpty)
+        let moved = plan.projects.filter { $0.action == .repoint }
+        #expect(moved.map { "\($0.name) \($0.roots.joined(separator: ","))" } == ["beta (imported) \(world.newPaths.beta2)"])
+
+        #expect(try runImport(try options(withBeta, apply: true)).applied)
+        // The project has its folder and keeps its name and id; no second project appears.
+        #expect(try rows(world.newStores.tasksIndex, "projects").count == 3)
+        #expect(try rows(world.newStores.tasksIndex, "projects", "WHERE project_id = ?", [projectID]).map { $0["name"]?.string ?? "" } == ["beta (imported)"])
+        #expect(try rows(world.newStores.tasksIndex, "project_roots", "WHERE project_id = ?", [projectID]).map { "\($0["root_path"]?.string ?? "") \($0["is_primary"]?.int ?? 0)" } == ["\(world.newPaths.beta2) 1"])
+        // The task and its conversation point at the folder; nothing else about them changed.
+        #expect(try rows(world.newStores.tasksIndex, "tasks").count == 6)
+        let task = try rows(world.newStores.tasksIndex, "tasks", "WHERE task_id = 'sess_t3-run'")[0]
+        #expect([task["workspace_path"]?.string ?? "", task["workspace_key"]?.string ?? "", task["project_id"]?.string ?? ""] == [world.newPaths.beta2, world.newPaths.beta2, projectID])
+        #expect(try JSON.parse(Data((task["meta_json"]?.string ?? "").utf8))["workspacePath"].string == world.newPaths.beta2)
+        let session = try rows(world.newStores.cliDb, "session", "WHERE id = 'sess_t3-run'")[0]
+        #expect([session["directory"]?.string ?? "", session["project_id"]?.string ?? ""] == [world.newPaths.beta2, projectIdFromDirectory(world.newPaths.beta2)])
+        // Rows that name the task by its folder follow it.
+        #expect(try rows(world.newStores.tasksIndex, "task_group_members").map { "\($0["task_id"]?.string ?? "") \($0["workspace_key"]?.string ?? "") \($0["workspace_path"]?.string ?? "")" }
+            == ["sess_t1-main \(world.newPaths.alpha) \(world.newPaths.alpha)", "sess_t3-run \(world.newPaths.beta2) \(world.newPaths.beta2)"])
+        #expect(try rows(world.newStores.tasksIndex, "task_group_admissions").map { "\($0["task_id"]?.string ?? "") \($0["workspace_key"]?.string ?? "")" }
+            == ["sess_t1-main \(world.newPaths.alpha)", "sess_t3-run \(world.newPaths.beta2)"])
+        // A task whose folder is here is never moved, whatever the mappings say about its folder.
+        #expect(try rows(world.newStores.tasksIndex, "tasks", "WHERE task_id = 'sess_t1-main'").first.flatMap { $0["workspace_path"]?.string } == world.newPaths.alpha)
+        // A third time: everything is where it should be, and nothing is written.
+        #expect(try runImport(try options(withBeta, apply: true)).plan.writes == 0)
+        // Without saying where the folder is again: the project is known by its id, so it is not imported a second time.
+        #expect(try runImport(try options(withoutBeta, apply: true, allowed: [world.oldPaths.beta])).plan.writes == 0)
+        #expect(try rows(world.newStores.tasksIndex, "projects").count == 3)
+        #expect(try rows(world.newStores.tasksIndex, "project_roots", "WHERE project_id = ?", [projectID]).map { $0["root_path"]?.string ?? "" } == [world.newPaths.beta2])
+    }
+
+    @Test("IMP24 what an import left without a folder is found on this computer for as long as its folder is not here")
+    func imp24() throws {
+        try world.freshTarget()
+        #expect(try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: world.newHome) == .none)
+        // The first import happens before the folder has arrived.
+        let maps = try world.importOptions().map.filter { !$0.hasPrefix("\(world.oldPaths.beta)=") }
+        var first = try world.importOptions(apply: true)
+        first.map = maps
+        first.allowedUnresolved = [world.oldPaths.beta]
+        _ = try runImport(first)
+        #expect(try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: world.newHome) == TasksWithoutFolder(
+            taskCount: 1, projectCount: 1, folders: [TasksWithoutFolder.Folder(path: world.oldPaths.beta, project: "beta (imported)", taskCount: 1)]
+        ))
+        // Read only, so it is said while ZCode is open too: nothing changed.
+        try FileManager.default.createDirectory(atPath: world.newPaths.beta2, withIntermediateDirectories: true)
+        _ = try runImport(world.importOptions(apply: true))
+        #expect(try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: world.newHome) == .none)
+        // A computer where ZCode never ran has nothing to look at.
+        #expect(try ZCodeMigrateCore.tasksWithoutFolder(zcodeHome: join(world.root, "nowhere", ".zcode")) == .none)
+    }
+
     @Test("IMP19 a metadata-only export imports tasks without sessions")
     func imp19() throws {
         try world.freshTarget()

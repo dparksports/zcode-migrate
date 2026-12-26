@@ -325,12 +325,30 @@
         h("div", { class: "choose-file" },
           button("Choose Transfer File…", chooseFile, { primary: true, key: "choose-file" }),
           h("span", { class: "callout secondary" }, "or drop the file anywhere on this page.")),
+        state.withoutFolder?.taskCount > 0 ? withoutFolderCard(state.withoutFolder) : null,
         state.undoNote ? note("checkCircle", state.undoNote, "green") : null,
         state.backups.length > 0 ? earlierImports(state.backups) : null);
     }
     // A result is short, and better looking in the middle.
     const result = flow.stage === "done" || flow.nothingToDo;
     return h("main", { class: result ? "content centred" : "content" }, ...review(flow));
+  }
+
+  /** Tasks already on this computer whose folder is not here: what that means, and the way out. */
+  function withoutFolderCard(counts) {
+    const one = counts.taskCount === 1;
+    return h("div", { class: "missing", role: "status" },
+      h("div", { class: "missing-text" },
+        icon("warning", { extra: "orange" }),
+        h("div", { class: "missing-text-body" },
+          h("h2", { class: "headline" }, `${counted(counts.taskCount, "task")} on this computer ${one ? "is" : "are"} without ${one ? "its folder" : "their folders"}`),
+          h("p", { class: "callout secondary" }, `ZCode cannot run commands in ${one ? "it" : "them"} until ${one ? "its folder is" : "their folders are"} here. No file from the old computer is needed: a file of what is on this computer is saved and opened, and ${one ? "its folder" : "their folders"} found or chosen.`))),
+      h("div", { class: "missing-actions" },
+        button(one ? "Point It at Its Folder…" : "Point Them at Their Folders…", repairFolders, { key: "repair-folders" })));
+  }
+
+  function repairFolders() {
+    act("Saving a file of what is on this computer…", () => step("POST", "/api/repair"));
   }
 
   function dropZone() {
@@ -408,6 +426,8 @@
         return [
           h("h1", { class: "title", tabindex: "-1" }, "Everything is already on this computer"),
           h("p", { class: "callout secondary" }, "ZCode already has every task in this file."),
+          // Said here too: a project of the file may still be without its folder.
+          flow.noFolderHere > 0 ? note("warning", withoutFolder(flow.noFolderHere, true), "orange") : null,
         ];
       }
       return [doneResult(flow)];
@@ -423,6 +443,7 @@
     if (flow.nothingToDo) {
       // Nothing will be written, so where the folders are does not matter.
       shown.push(note("checkCircle", "ZCode on this computer already has every task in this file, so there is nothing to change.", "green"));
+      if (flow.noFolderHere > 0) shown.push(note("warning", withoutFolder(flow.noFolderHere, true), "orange"));
     } else {
       const missing = everyFolder(flow).filter((folder) => !folder.found && !folder.skipped);
       if (missing.length > 0) shown.push(missingBanner(missing, flow.searchNote));
@@ -435,14 +456,25 @@
       if (flow.looseTaskCount > 0) shown.push(looseTasks(flow));
       const notes = [];
       if (flow.alreadyHere > 0) notes.push(note("checkRing", `${counted(flow.alreadyHere, "task")} already on this computer ${flow.alreadyHere === 1 ? "is" : "are"} left alone.`, "green"));
+      if (flow.pointedNow > 0) {
+        notes.push(note("checkRing", `${counted(flow.pointedNow, "task")} already on this computer ${flow.pointedNow === 1 ? "is" : "are"} pointed at ${flow.pointedNow === 1 ? "its folder" : "their folders"}, found now.`, "green"));
+      }
       if (flow.deletedHere > 0) notes.push(note("trash", `${counted(flow.deletedHere, "task")} ${flow.deletedHere === 1 ? "was" : "were"} deleted for good on this computer and won’t come back.`));
       if (flow.automations > 0) notes.push(note("clock", `${counted(flow.automations, "scheduled automation")} arrive${flow.automations === 1 ? "s" : ""} switched off.`));
       // The page cannot close ZCode for the person, as the Mac app does: it asks.
       if (state.zcodeRunning) notes.push(note("warning", "ZCode is open. Quit it before you bring everything over.", "orange"));
+      if (flow.noFolderHere > 0) notes.push(note("warning", withoutFolder(flow.noFolderHere, true), "orange"));
       if (notes.length > 0) shown.push(h("div", { class: "group" }, ...notes));
     }
     if (flow.warnings.length > 0) shown.push(warnings(flow.warnings));
     return shown;
+  }
+
+  /** What it means that a project is here without its main folder, and how that is mended. */
+  function withoutFolder(count, howToMend) {
+    const one = count === 1;
+    const said = `${counted(count, "project")} ${one ? "is" : "are"} here without ${one ? "its folder" : "their folders"}: ZCode starts no new task in ${one ? "it" : "them"}, and ${one ? "its tasks" : "their tasks"} cannot run commands, until ${one ? "the folder is" : "they are"} on this computer.`;
+    return howToMend ? `${said} Once ${one ? "its folder is" : "their folders are"} here, point ${one ? "it" : "them"} at ${one ? "the folder" : "the folders"} from here, with a file or without one: nothing is brought over twice.` : said;
   }
 
   function everyFolder(flow) {
@@ -455,11 +487,11 @@
         icon("search", { extra: "orange" }),
         h("div", { class: "missing-text-body" },
           h("h2", { class: "headline" }, `${counted(missing.length, "folder")} from the old computer ${missing.length === 1 ? "has" : "have"} not been found here yet`),
-          h("p", { class: "callout secondary" }, "ZCode needs a project’s folder to exist. Point at the folder that holds your work on this computer, and ZCode Transfer matches the rest by git remote or by name."),
+          h("p", { class: "callout secondary" }, "ZCode needs a project’s folder to exist: without it, the project gets no new task and its tasks cannot run commands. Point at the folder that holds your work on this computer, and ZCode Transfer matches the rest by git remote or by name."),
           searchNote ? h("p", { class: "callout" }, searchNote) : null)),
       h("div", { class: "missing-actions" },
         button("Look for My Projects…", () => lookForProjects(), { key: "look" }),
-        button("Continue Without Them", skipAll, { title: "Brings the tasks over with the folder paths they had on the old computer" })),
+        button("Continue Without Them", skipAll, { title: "Brings the tasks over with the folder paths they had on the old computer. Those projects get no new task, and their tasks cannot run commands, until their folders are here" })),
       typing?.kind === "look" ? typePath("Type the folder that holds your projects:", "Look Here") : null,
       pending?.noteFor === "look" ? h("p", { class: "callout secondary" }, pending.note) : null);
   }
@@ -486,6 +518,7 @@
           h("span", { class: "headline" }, project.name),
           project.joinsExisting ? h("span", { class: "tag" }, `added to your “${project.joinsExisting}”`) : null,
           project.arrivesAs ? h("span", { class: "tag" }, `arrives as “${project.arrivesAs}”`) : null,
+          project.pointed ? h("span", { class: "tag" }, "already here; pointed at its folder") : null,
           h("span", { class: "callout secondary project-tasks" }, counted(project.taskCount, "task"))),
         ...project.folders.map(folderLine)));
   }
@@ -513,7 +546,7 @@
       }
     } else if (folder.skipped) {
       body.push(pathText(folder.original, false));
-      body.push(h("span", { class: "caption secondary" }, "is not on this computer; tasks keep the path they had"));
+      body.push(h("span", { class: "caption secondary" }, folder.primary ? "is not on this computer: ZCode starts no new task in the project, and its tasks cannot run commands, until its folder is here" : "is not on this computer; tasks keep the path they had"));
     } else {
       body.push(pathText(folder.original, true));
       body.push(h("span", { class: "caption orange" }, folder.taskTitle ? `for the task “${folder.taskTitle}”: not on this computer yet` : "is not on this computer yet"));
@@ -603,7 +636,11 @@
   function doneResult(flow) {
     return h("section", { class: "result" },
       icon("checkCircle", { size: 54, extra: "result-icon green" }),
-      h("h1", { class: "title", tabindex: "-1" }, `Brought over ${counted(flow.resultProjects, "project")} and ${counted(flow.resultTasks, "task")}`),
+      h("h1", { class: "title", tabindex: "-1" }, doneTitle(flow)),
+      flow.resultPointed > 0 && flow.resultTasks + flow.resultProjects > 0
+        ? note("checkRing", `${counted(flow.resultPointed, "task")} already on this computer ${flow.resultPointed === 1 ? "is" : "are"} pointed at ${flow.resultPointed === 1 ? "its folder" : "their folders"}.`, "green")
+        : null,
+      flow.noFolderHere > 0 ? note("warning", withoutFolder(flow.noFolderHere, true), "orange") : null,
       zcodeOpened
         ? note("checkRing", "ZCode is opening. Your projects are in its sidebar.", "green")
         : h("div", { class: "group" },
@@ -617,6 +654,14 @@
             pathText(flow.backup.parent, true)),
           button({ darwin: "Show in Finder", win32: "Show in Explorer", linux: "Show in Folder" }[state.platform] ?? "Show in Folder", () => showBackup(flow.backup), { small: true, key: "show-backup" }))
         : null);
+  }
+
+  /** What the done screen is about: what came over, or what was pointed at its folder when nothing did. */
+  function doneTitle(flow) {
+    if (flow.resultTasks + flow.resultProjects === 0 && flow.resultPointed > 0) {
+      return flow.resultPointed === 1 ? "Pointed 1 task at its folder" : `Pointed ${counted(flow.resultPointed, "task")} at their folders`;
+    }
+    return `Brought over ${counted(flow.resultProjects, "project")} and ${counted(flow.resultTasks, "task")}`;
   }
 
   function openZCode() {

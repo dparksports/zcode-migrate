@@ -241,6 +241,8 @@ public enum CommandLineTool {
         for project in plan.projects {
             if project.action == .merge {
                 out.append("  merge   \(project.name)  (already here\(project.addRoots.isEmpty ? "" : ", +\(project.addRoots.count) folder(s)"))")
+            } else if project.action == .repoint {
+                out.append("  re-point \(project.name)  (already here; pointed at its folder, found now)")
             } else {
                 out.append("  create  \(project.name)\(project.renamed ? "  (renamed: name already in use)" : "")")
             }
@@ -252,6 +254,9 @@ public enum CommandLineTool {
         out.append("Tasks (\(plan.tasks.count))")
         out.append("  import  \(inserted.count)")
         out.append("  skip    \(plan.counts.tasksExisting) already on this computer, \(plan.counts.tasksPurged) permanently deleted on this computer")
+        if plan.counts.tasksRepointed > 0 {
+            out.append("  re-point \(plan.counts.tasksRepointed) already on this computer, pointed at their folders, found now")
+        }
         for task in inserted {
             let sessions = task.sessions.filter { $0.action == .insert }
             out.append("    + \(task.title.isEmpty ? task.taskID : task.title)")
@@ -285,7 +290,8 @@ public enum CommandLineTool {
         if result.noop {
             out.append("Nothing to write: everything in this export is already on this computer. No backup was taken.")
         } else if result.applied {
-            out.append("Done. \(plan.counts.tasksImported) task(s) imported. To undo: quit ZCode and follow \(join(result.backupDir ?? "", "backup.json")).")
+            let repointed = plan.counts.tasksRepointed > 0 ? ", \(plan.counts.tasksRepointed) task(s) already here pointed at their folders" : ""
+            out.append("Done. \(plan.counts.tasksImported) task(s) imported\(repointed). To undo: quit ZCode and follow \(join(result.backupDir ?? "", "backup.json")).")
         } else if plan.blocked {
             out.append("Blocked: resolve the folders above with --map OLD=NEW, or pass --allow-unresolved to import with the old paths.")
         } else {

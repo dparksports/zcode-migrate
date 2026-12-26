@@ -75,7 +75,7 @@ public struct UnresolvedPath: Sendable, Equatable, Identifiable {
 }
 
 public struct ProjectPlan: Sendable, Identifiable {
-    public enum Action: String, Sendable { case merge, create }
+    public enum Action: String, Sendable { case merge, create, repoint }
     public var id: String { sourceID }
     public let sourceID: String
     public let action: Action
@@ -90,6 +90,14 @@ public struct ProjectPlan: Sendable, Identifiable {
     public let rootRows: [JSONObject]
     /// Root rows added to a project that already exists here.
     public let addRoots: [JSONObject]
+    /// For a project an earlier import left without a folder: each of its folders that is found now, and where it is.
+    public var moves: [RootMove] = []
+}
+
+/// A project folder that is found now, and where the project had it before.
+public struct RootMove: Sendable, Equatable {
+    public let from: String
+    public let to: String
 }
 
 public struct Placement: Sendable {
@@ -107,7 +115,7 @@ public struct TableRows: Sendable {
 }
 
 public struct SessionPlan: Sendable, Identifiable {
-    public enum Action: String, Sendable { case insert, skip }
+    public enum Action: String, Sendable { case insert, skip, repoint }
     public var id: String
     public let action: Action
     /// "exists", "purged" or "parent purged" for a skipped session.
@@ -115,10 +123,12 @@ public struct SessionPlan: Sendable, Identifiable {
     public let row: JSONObject
     public let kept: [String]
     public var tables: [TableRows]
+    /// For a conversation already here that is pointed at its folder: the columns that change.
+    public var changes: JSONObject = [:]
 }
 
 public struct TaskPlan: Sendable, Identifiable {
-    public enum Action: String, Sendable { case insert, skip }
+    public enum Action: String, Sendable { case insert, skip, repoint }
     public var id: String { taskID }
     public let taskID: String
     public let action: Action
@@ -128,12 +138,24 @@ public struct TaskPlan: Sendable, Identifiable {
     public let row: JSONObject
     public let kept: [String]
     public let sessions: [SessionPlan]
+    /// For a task already here that is pointed at its folder: the columns that change, and `sessions` holds those of
+    /// its conversations that change too.
+    public var changes: JSONObject = [:]
 }
 
 public struct GroupPlan: Sendable {
     public let table: String
     public let kept: [String]
     public let rows: [JSONObject]
+}
+
+/// A group row names its task by the task's workspace key: when the task is pointed at a new folder, these are the
+/// columns of that row that change.
+public struct GroupMove: Sendable {
+    public let table: String
+    public let taskID: String
+    public let from: String
+    public let changes: JSONObject
 }
 
 public struct AutomationPlan: Sendable, Identifiable {
@@ -156,6 +178,9 @@ public struct ImportCounts: Sendable, Equatable {
     public var messages = 0
     public var parts = 0
     public var inputsWithNewIds = 0
+    public var projectsRepointed = 0
+    public var tasksRepointed = 0
+    public var sessionsRepointed = 0
     public var groupRows = 0
     public var automations = 0
     public var snapshots = 0
@@ -171,6 +196,7 @@ public struct ImportPlan: Sendable {
     public let placements: [String: Placement]
     public let presentTaskIDs: Set<String>
     public let groups: [GroupPlan]
+    public let groupMoves: [GroupMove]
     public let automations: [AutomationPlan]
     /// Rows an --apply would write. Zero means there is nothing to back up for.
     public let writes: Int
@@ -329,6 +355,39 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
             return copy
         }
         let primary = roots.first { $0["is_primary"]?.int == 1 }?["root_path"]?.string ?? roots.first?["root_path"]?.string
+        // A project on this computer with the file's own project id is that project, brought over by an earlier import
+        // of this file: ids are minted once, when a project is made. It is never imported a second time. A folder of it
+        // that is not on this computer is pointed at the one found now.
+        if let earlier = targetProjects.first(where: { $0.row["project_id"]?.string == sourceID }) {
+            var moves: [RootMove] = []
+            for path in earlier.roots {
+                let to = mapper.map(path) ?? path
+                if !isDirectory(path), to != path, isDirectory(to) { moves.append(RootMove(from: path, to: to)) }
+            }
+            projectIDMap[sourceID] = earlier.row["project_id"]?.string
+            primaryBySourceProject[sourceID] = moves.first { $0.from == earlier.primary }?.to ?? earlier.primary
+            if !moves.isEmpty {
+                counts.projectsRepointed += 1
+                projects.append(ProjectPlan(sourceID: sourceID, action: .repoint, name: earlier.row["name"]?.string ?? sourceID, renamed: false,
+                                            targetID: earlier.row["project_id"]?.string ?? sourceID, source: project, roots: roots.compactMap { $0["root_path"]?.string },
+                                            rootRows: roots, addRoots: [], moves: moves))
+                continue
+            }
+            // As a project matched by its folder does, it gains the folders it lacks; only ones that are here.
+            let have = Set(earlier.roots)
+            counts.projectsMerged += 1
+            projects.append(ProjectPlan(sourceID: sourceID, action: .merge, name: earlier.row["name"]?.string ?? sourceID, renamed: false,
+                                        targetID: earlier.row["project_id"]?.string ?? sourceID, source: project, roots: earlier.roots, rootRows: [],
+                                        addRoots: roots.filter { root in
+                                            let path = root["root_path"]?.string ?? ""
+                                            return !have.contains(path) && isDirectory(path)
+                                        }.map { root in
+                                            var copy = root
+                                            copy["is_primary"] = .int(0)
+                                            return copy
+                                        }))
+            continue
+        }
         if let primary, let existing = byPrimary[primary] {
             projectIDMap[sourceID] = existing.row["project_id"]?.string
             primaryBySourceProject[sourceID] = existing.primary
@@ -355,10 +414,12 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
     }
 
     // ---- Tasks and their session trees ------------------------------------------------------
-    let existingTaskIDs = Set(try db.query("SELECT task_id FROM tasks WHERE COALESCE(host_id, '') IN ('', 'local')").compactMap { $0["task_id"]?.string })
+    let existingTasks = Dictionary(try db.query("SELECT * FROM tasks WHERE COALESCE(host_id, '') IN ('', 'local')").map { ($0["task_id"]?.string ?? "", $0) }, uniquingKeysWith: { first, _ in first })
+    let existingTaskIDs = Set(existingTasks.keys)
     let purgedTaskIDs = Set(try tableExists(db, "main", "task_purge") ? db.query("SELECT task_id FROM task_purge").compactMap { $0["task_id"]?.string } : [])
     let allSessionIDs = sessionFiles.values.flatMap { ($0["session"]?.array ?? []).compactMap { $0["id"].string } }
-    let existingSessionIDs = Set(try rowsWhereIn(db, "cli", "session", "id", allSessionIDs).compactMap { $0["id"]?.string })
+    let existingSessions = Dictionary(try rowsWhereIn(db, "cli", "session", "id", allSessionIDs).map { ($0["id"]?.string ?? "", $0) }, uniquingKeysWith: { first, _ in first })
+    let existingSessionIDs = Set(existingSessions.keys)
     let purgedSessionIDs = Set(try tableExists(db, "cli", "session_purge") ? db.query("SELECT session_id FROM session_purge").compactMap { $0["session_id"]?.string } : [])
     let automationIDs = Set(automations.compactMap { $0["automation_id"]?.string })
     // ZCode names the notice of a finished background task from a counter that starts again at 1 with every launch
@@ -384,6 +445,28 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
 
         let title = task["title"]?.string ?? ""
         if existingTaskIDs.contains(taskID) {
+            // A task an earlier import left without a folder on this computer is pointed at the folder, now that it is here.
+            let current = existingTasks[taskID] ?? JSONObject()
+            let changes = isDirectory(current["workspace_path"]?.string ?? "") ? nil : taskPathChanges(current, placement: placement, mapper: mapper, targetColumns: columns.tasks, warnings: &warnings)
+            if let changes {
+                var pointed: [SessionPlan] = []
+                for session in (file?["session"]?.array ?? []).compactMap({ $0.object }) {
+                    guard let sessionID = session["id"]?.string, existingSessions[sessionID] != nil, !purgedSessionIDs.contains(sessionID) else { continue }
+                    if let sessionChanges = sessionPathChanges(existingSessions[sessionID] ?? JSONObject(), placement: placement, mapper: mapper, targetColumns: columns.session) {
+                        pointed.append(SessionPlan(id: sessionID, action: .repoint, reason: nil, row: existingSessions[sessionID] ?? JSONObject(), kept: [], tables: [], changes: sessionChanges))
+                    }
+                }
+                counts.tasksRepointed += 1
+                counts.sessionsRepointed += pointed.count
+                let shown = current["title"]?.string ?? ""
+                taskPlan.append(TaskPlan(taskID: taskID, action: .repoint, reason: nil, title: shown, row: current, kept: [], sessions: pointed, changes: changes))
+                continue
+            }
+            // What is already here stays where it is: its group rows are keyed by where the task is on this computer,
+            // not by where the file would put it.
+            let here = current["workspace_path"]?.string ?? ""
+            let identityHere = nonEmpty(current["workspace_identity"] ?? .null)
+            placements[taskID] = Placement(workspacePath: here, identity: identityHere, key: current["workspace_key"]?.string ?? workspaceKey(here, identityHere), demote: false, repoPath: nil)
             counts.tasksExisting += 1
             taskPlan.append(TaskPlan(taskID: taskID, action: .skip, reason: "exists", title: title, row: task, kept: [], sessions: []))
             continue
@@ -478,8 +561,28 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
         let key = row["node_key"]?.string ?? ""
         return groupIDs.contains(key) || presentTaskIDs.contains(key)
     }
-    groupRows["task_group_members"] = objects("task_group_members").filter { presentTaskIDs.contains($0["task_id"]?.string ?? "") }.map(rekey)
-    groupRows["task_group_admissions"] = objects("task_group_admissions").filter { presentTaskIDs.contains($0["task_id"]?.string ?? "") }.map(rekey)
+    // A group row names its task by the task's workspace key, so it follows a task that is pointed at a new folder
+    // (`groupMoves`) instead of a second row being written beside it.
+    let repointedIDs = Set(taskPlan.filter { $0.action == .repoint }.map { $0.taskID })
+    func stillMember(_ row: JSONObject) -> Bool {
+        guard let taskID = row["task_id"]?.string else { return false }
+        return presentTaskIDs.contains(taskID) && !repointedIDs.contains(taskID)
+    }
+    groupRows["task_group_members"] = objects("task_group_members").filter(stillMember).map(rekey)
+    groupRows["task_group_admissions"] = objects("task_group_admissions").filter(stillMember).map(rekey)
+    var groupMoves: [GroupMove] = []
+    for table in ["task_group_members", "task_group_admissions"] {
+        guard !repointedIDs.isEmpty, try tableExists(db, "main", table) else { continue }
+        for taskID in repointedIDs.sorted() {
+            guard let placement = placements[taskID] else { continue }
+            for row in try db.query("SELECT * FROM \(table) WHERE task_id = ?", [.text(taskID)]) {
+                var changes: JSONObject = ["workspace_key": .string(placement.key)]
+                if table == "task_group_members" { changes["workspace_path"] = .string(placement.workspacePath) }
+                for column in changes.keys where changes[column] == row[column] { changes.remove(column) }
+                if !changes.isEmpty { groupMoves.append(GroupMove(table: table, taskID: taskID, from: row["workspace_key"]?.string ?? "", changes: changes)) }
+            }
+        }
+    }
     groupRows["task_group_workspace_bootstraps"] = objects("task_group_workspace_bootstraps").compactMap { row in
         guard let key = row["workspace_key"]?.string, let mapped = keyByWorkspace[key] else { return nil }
         var copy = row
@@ -542,8 +645,11 @@ private func buildPlan(db: Database, archive: Archive, stores: Stores, options: 
         placements: placements,
         presentTaskIDs: presentTaskIDs,
         groups: groupPlan,
+        groupMoves: groupMoves,
         automations: automationPlan,
-        writes: projects.filter { $0.action == .create || !$0.addRoots.isEmpty }.count + sessionPlan.count + counts.tasksImported + counts.groupRows + counts.automations,
+        // …and what an earlier import left without a folder, now that it is found.
+        writes: projects.filter { $0.action == .create || !$0.addRoots.isEmpty || !$0.moves.isEmpty }.count + sessionPlan.count + counts.tasksImported + counts.groupRows + counts.automations
+            + counts.tasksRepointed + counts.sessionsRepointed + groupMoves.count,
         unresolved: uniqueUnresolved,
         blocked: !blocking.isEmpty,
         passthroughColumns: passthroughColumns.sorted(),
@@ -654,6 +760,36 @@ private func inputIDAssigner(_ db: Database) -> (_ row: JSONObject, _ sessionID:
     }
 }
 
+/// The columns of a task already on this computer that change when it is pointed at its folder: only those that
+/// hold a path; everything else about the task stays as this computer has it. Nil when the folder this import has
+/// for the task is not here, or is the one the task already has.
+private func taskPathChanges(_ current: JSONObject, placement: Placement, mapper: PathMapper, targetColumns: [String], warnings: inout [String]) -> JSONObject? {
+    let workspacePath = placement.workspacePath
+    guard workspacePath != (current["workspace_path"]?.string ?? ""), isDirectory(workspacePath) else { return nil }
+    var candidate: JSONObject = [:]
+    func note(_ column: String, _ value: JSONValue) { if value != current[column] { candidate[column] = value } }
+    note("workspace_path", .string(workspacePath))
+    note("workspace_key", .string(placement.key))
+    let currentRoot = nonEmpty(current["root_path"] ?? .null) ?? (current["workspace_path"]?.string ?? "")
+    note("root_path", .string(placement.demote && placement.repoPath != nil ? placement.repoPath! : (mapper.map(currentRoot) ?? currentRoot)))
+    note("execution_directories", placement.demote ? .null : mapJsonArray(current["execution_directories"] ?? .null, mapper))
+    note("meta_json", .string(rewriteMeta(current["meta_json"] ?? .null, mapper: mapper, workspacePath: workspacePath, taskID: current["task_id"]?.string ?? "", warnings: &warnings)))
+    let kept = intersectColumns(candidate, targetColumns).kept
+    return kept.isEmpty ? nil : JSONObject(kept.map { ($0, candidate[$0] ?? .null) })
+}
+
+/// The same for a conversation of that task.
+private func sessionPathChanges(_ current: JSONObject, placement: Placement, mapper: PathMapper, targetColumns: [String]) -> JSONObject? {
+    guard let directory = current["directory"]?.string, !isDirectory(directory) else { return nil }
+    let row = buildSessionRow(current, placement: placement, mapper: mapper)
+    guard let mapped = row["directory"]?.string, isDirectory(mapped) else { return nil }
+    var changes: JSONObject = [:]
+    for column in ["directory", "path", "owner_project_path", "project_id"] where targetColumns.contains(column) {
+        if row[column] != current[column] { changes[column] = row[column] }
+    }
+    return changes.isEmpty ? nil : changes
+}
+
 private func buildSessionRow(_ session: JSONObject, placement: Placement, mapper: PathMapper) -> JSONObject {
     var row = session
     let pathColumns = ["directory", "path", "owner_project_path"]
@@ -757,6 +893,11 @@ private func applyPlan(db: Database, plan: ImportPlan, hooks: ImportHooks, progr
                     copy["project_id"] = .string(project.targetID)
                     try write(db, "main", "project_roots", copy, nil)
                 }
+            } else if project.action == .repoint {
+                // A folder an earlier import could not find, now that it is here.
+                for move in project.moves {
+                    try rewrite(db, "main", "project_roots", ["root_path": .string(move.to)], ["project_id": .string(project.targetID), "root_path": .string(move.from)], project.name)
+                }
             } else {
                 var rootPosition = try db.first("SELECT COALESCE(MAX(position), -1) AS p FROM project_roots WHERE project_id = ?", [.text(project.targetID)])?["p"]?.int ?? -1
                 for root in project.addRoots {
@@ -777,6 +918,9 @@ private func applyPlan(db: Database, plan: ImportPlan, hooks: ImportHooks, progr
                 for row in table.rows { try write(db, "cli", table.table, row, table.kept) }
             }
         }
+        for task in plan.tasks where task.action == .repoint {
+            for session in task.sessions { try rewrite(db, "cli", "session", session.changes, ["id": .string(session.id)], session.id) }
+        }
         try hooks.afterSessions?()
 
         for automation in plan.automations where automation.action == .insert {
@@ -784,11 +928,19 @@ private func applyPlan(db: Database, plan: ImportPlan, hooks: ImportHooks, progr
         }
 
         progress?(.writingTasks)
-        for task in plan.tasks where task.action == .insert {
-            try write(db, "main", "tasks", task.row, task.kept)
+        for task in plan.tasks {
+            if task.action == .insert {
+                try write(db, "main", "tasks", task.row, task.kept)
+            } else if task.action == .repoint {
+                // Only the paths of a task already here change, and only because its folder was not here.
+                try rewrite(db, "main", "tasks", task.changes, ["task_id": .string(task.taskID)], task.taskID)
+            }
         }
         try hooks.afterTasks?()
 
+        for move in plan.groupMoves {
+            try rewrite(db, "main", move.table, move.changes, ["workspace_key": .string(move.from), "task_id": .string(move.taskID)], move.taskID)
+        }
         for group in plan.groups {
             for row in group.rows { try write(db, "main", group.table, row, group.kept) }
         }
@@ -802,6 +954,15 @@ private func applyPlan(db: Database, plan: ImportPlan, hooks: ImportHooks, progr
 }
 
 /// A plain INSERT of one row. Without `kept`, every column of `row` that exists on the target is written.
+/// Changes the given columns of the rows selected by `where`, naming the row in what goes wrong as `write` does.
+private func rewrite(_ db: Database, _ schema: String, _ table: String, _ changes: JSONObject, _ where: JSONObject, _ identity: String) throws {
+    do {
+        try updateRow(db, schema, table, changes, `where`)
+    } catch let error as SQLiteError {
+        throw SQLiteError(code: error.code, message: "\(schema).\(table) \(identity): \(error.message)", statement: error.statement)
+    }
+}
+
 private func write(_ db: Database, _ schema: String, _ table: String, _ row: JSONObject, _ kept: [String]?) throws {
     let columns = try kept ?? intersectColumns(row, tableColumns(db, schema, table)).kept
     do {
@@ -812,6 +973,45 @@ private func write(_ db: Database, _ schema: String, _ table: String, _ row: JSO
         let shown = identity.string ?? identity.description
         throw SQLiteError(code: error.code, message: "\(schema).\(table) \(shown): \(error.message)", statement: error.statement)
     }
+}
+
+// ---- What is here without its folder ---------------------------------------------------------
+
+/// The tasks on this computer whose folder is not here: what an import brought over before its folders arrived.
+public struct TasksWithoutFolder: Sendable, Equatable {
+    public struct Folder: Sendable, Equatable {
+        /// The folder the tasks point at, as it was on the other computer.
+        public let path: String
+        public let project: String?
+        public let taskCount: Int
+    }
+
+    public let taskCount: Int
+    public let projectCount: Int
+    public let folders: [Folder]
+    public static let none = TasksWithoutFolder(taskCount: 0, projectCount: 0, folders: [])
+}
+
+/// The tasks on this computer whose folder is not here. ZCode starts a task's commands in that folder, so such a task
+/// can run none of them, and a project without its main folder gets no new task. Read only: nothing here needs ZCode
+/// to be closed.
+public func tasksWithoutFolder(zcodeHome: String) throws -> TasksWithoutFolder {
+    let stores = Stores(dataRoot: expandHome(zcodeHome))
+    guard isFile(stores.tasksIndex) else { return .none }
+    let db = try Database(path: stores.tasksIndex)
+    defer { db.close() }
+    let rows = try db.query(
+        "SELECT tasks.workspace_path, projects.name AS project FROM tasks LEFT JOIN projects ON projects.project_id = tasks.project_id "
+            + "WHERE COALESCE(tasks.host_id, '') IN ('', 'local') AND COALESCE(tasks.deleted, 0) = 0"
+    )
+    var byFolder: [String: TasksWithoutFolder.Folder] = [:]
+    for row in rows {
+        let path = row["workspace_path"]?.string ?? ""
+        guard !isDirectory(path) else { continue }
+        byFolder[path] = TasksWithoutFolder.Folder(path: path, project: row["project"]?.string, taskCount: (byFolder[path]?.taskCount ?? 0) + 1)
+    }
+    let folders = byFolder.values.sorted { $0.path < $1.path }
+    return TasksWithoutFolder(taskCount: folders.reduce(0) { $0 + $1.taskCount }, projectCount: Set(folders.compactMap(\.project)).count, folders: folders)
 }
 
 func describe(_ error: Error) -> String {
@@ -888,6 +1088,9 @@ public func summarize(_ result: ImportResult) -> JSONObject {
     counts["messages"] = .int(Int64(result.plan.counts.messages))
     counts["parts"] = .int(Int64(result.plan.counts.parts))
     counts["inputsWithNewIds"] = .int(Int64(result.plan.counts.inputsWithNewIds))
+    counts["projectsRepointed"] = .int(Int64(result.plan.counts.projectsRepointed))
+    counts["tasksRepointed"] = .int(Int64(result.plan.counts.tasksRepointed))
+    counts["sessionsRepointed"] = .int(Int64(result.plan.counts.sessionsRepointed))
     counts["groupRows"] = .int(Int64(result.plan.counts.groupRows))
     counts["automations"] = .int(Int64(result.plan.counts.automations))
     counts["snapshots"] = .int(Int64(result.plan.counts.snapshots))
@@ -917,6 +1120,9 @@ public func summarize(_ result: ImportResult) -> JSONObject {
             if project.action == .merge {
                 entry["roots"] = .array(project.roots.map { .string($0) })
                 entry["addRoots"] = .array(project.addRoots.map { .object($0) })
+            } else if project.action == .repoint {
+                entry["roots"] = .array(project.rootRows.map { .object($0) })
+                entry["moves"] = .array(project.moves.map { ["from": .string($0.from), "to": .string($0.to)] })
             } else {
                 // A project that is created here takes its folder rows as exported, with the paths mapped.
                 entry["roots"] = .array(project.rootRows.map { .object($0) })
